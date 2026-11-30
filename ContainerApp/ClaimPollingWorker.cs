@@ -27,8 +27,10 @@ public sealed class ClaimPollingWorker(
     private static TimeSpan GetPollingInterval()
     {
         var raw = Environment.GetEnvironmentVariable("POLL_INTERVAL_SECONDS");
-        return int.TryParse(raw, out var seconds)
-            ? TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 300))
+        return double.TryParse(raw, System.Globalization.NumberStyles.Float,
+                   System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+               && double.IsFinite(seconds)
+            ? TimeSpan.FromSeconds(Math.Clamp(seconds, 0.1, 300))
             : TimeSpan.FromSeconds(5);
     }
 
