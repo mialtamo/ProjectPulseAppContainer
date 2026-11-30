@@ -30,7 +30,7 @@ Project Pulse processes each RTA record separately. The root-level `REQUEST_TYPE
 
 ## Polling model
 
-`POLL_INTERVAL_SECONDS` controls the application polling interval. Default is 5 seconds; supported range is 1 through 300 seconds.
+`POLL_INTERVAL_SECONDS` controls the application polling interval. Default is 5 seconds; supported range is 0.1 through 300 seconds. Fractional seconds use a decimal point (for example, `0.5` for 500 ms). The interval targets time between cycle starts; a longer-running cycle is awaited before starting another, and manual triggers can start a cycle earlier.
 
 The worker does not overlap polling cycles within a single replica. For the POC, run exactly one replica.
 
