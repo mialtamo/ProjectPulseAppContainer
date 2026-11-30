@@ -65,7 +65,7 @@ The base URL settings (`AppApiBaseUrl`, `ApimBaseUrl`, and `RTANotificationsBase
 | --- | --- | --- | --- | --- | --- |
 | `PROJECT_PULSE_ENVIRONMENT` | Both | No | `POC` | No | Display/environment label used by the UI. |
 | `PROJECT_PULSE_ROLE` | Both | Recommended | `RTA` | No | Selects `RTA` or `SERVICEBUS`. Missing value defaults to `RTA`. |
-| `POLL_INTERVAL_SECONDS` | RTA | No | `5` | No | Minimum delay between RTA polling cycles. Supported range is 1-300 seconds. |
+| `POLL_INTERVAL_SECONDS` | RTA | No | `5` | No | Target interval between RTA polling cycle starts (manual triggers may start earlier). Supported range is 0.1-300 seconds; use `0.5` for 500 ms. Invalid or non-finite values fall back to 5 seconds. |
 | `APP_API_MODE` | RTA | No | `RTA` in code; `MOCK` for POC | No | Selects mock API behavior when set to `MOCK`. |
 | `AppApiBaseUrl` | Both | Yes | RTA/mock API base URL | No | Base URL for RTA/App API calls and health checks. |
 | `AppApiTimeoutSeconds` | Both | No | `10` | No | HTTP timeout for App API requests. |
