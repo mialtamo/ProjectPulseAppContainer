@@ -19,6 +19,12 @@ public sealed class ConfigurationGatedHostedService(
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        if (role == ProjectPulseRole.Rta && !RuntimeSecurityStatus.IsSupported)
+        {
+            logger.LogCritical("RTA polling suspended. {RuntimeSecurityStatus}", RuntimeSecurityStatus.Message);
+            return;
+        }
+
         var report = checklist.Evaluate();
         if (!roleIsValid || !report.CanStartWorker)
         {
