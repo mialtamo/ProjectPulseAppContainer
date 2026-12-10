@@ -36,6 +36,12 @@ public sealed class ClaimPollingWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!RuntimeSecurityStatus.IsSupported)
+        {
+            logger.LogCritical("RTA polling suspended. {RuntimeSecurityStatus}", RuntimeSecurityStatus.Message);
+            return;
+        }
+
         var interval = GetPollingInterval();
 
         logger.LogInformation(
