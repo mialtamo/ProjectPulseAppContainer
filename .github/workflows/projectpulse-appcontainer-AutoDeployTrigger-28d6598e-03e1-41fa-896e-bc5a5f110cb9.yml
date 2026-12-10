@@ -54,7 +54,16 @@ jobs:
           PROJECT_PULSE_BUILD_VERSION: ${{ steps.version.outputs.build_version }}
         run: |
           printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY_URL" --username "$REGISTRY_USERNAME" --password-stdin
-          docker build --build-arg PROJECT_PULSE_BUILD_VERSION="$PROJECT_PULSE_BUILD_VERSION" --tag "$IMAGE_NAME" .
+          docker build --pull --no-cache --build-arg PROJECT_PULSE_BUILD_VERSION="$PROJECT_PULSE_BUILD_VERSION" --tag "$IMAGE_NAME" .
+          runtimes=$(docker run --rm --entrypoint dotnet "$IMAGE_NAME" --list-runtimes)
+          printf '%s\n' "$runtimes"
+          for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
+            version=$(printf '%s\n' "$runtimes" | awk -v name="$framework" '$1 == name && $2 ~ /^10\.0\.[0-9]+$/ {print $2}' | sort -V | tail -n 1)
+            if [[ ! "$version" =~ ^10\.0\.([0-9]+)$ ]] || (( ${BASH_REMATCH[1]} < 16 )); then
+              echo "Security check failed: $framework must be 10.0.16 or newer within .NET 10." >&2
+              exit 1
+            fi
+          done
           docker push "$IMAGE_NAME"
           az containerapp update \
             --name projectpulse-appcontainer \
