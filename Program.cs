@@ -123,10 +123,11 @@ app.MapGet("/", (HttpContext context) =>
         "default-src 'none'; img-src 'self' https://raw.githubusercontent.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
     return Results.Content(
-        UiPages.LandingPage(
-            projectPulseBuildVersion,
-            projectPulseEnvironment,
-            projectPulseRoleName),
+        RuntimeSecurityStatus.AddBanner(
+            UiPages.LandingPage(
+                projectPulseBuildVersion,
+                projectPulseEnvironment,
+                projectPulseRoleName), projectPulseRole == ProjectPulseRole.Rta),
         "text/html; charset=utf-8");
 });
 
@@ -136,7 +137,15 @@ app.MapGet("/version", () => Results.Ok(new
 {
     version = projectPulseBuildVersion,
     role = projectPulseRoleName,
-    environment = projectPulseEnvironment
+    environment = projectPulseEnvironment,
+    runtimeSecurity = new
+    {
+        dotNetVersion = RuntimeSecurityStatus.DotNetVersion,
+        aspNetCoreVersion = RuntimeSecurityStatus.AspNetCoreVersion,
+        minimumRequiredVersion = RuntimeSecurityStatus.MinimumRequiredVersion.ToString(),
+        requirementMet = RuntimeSecurityStatus.IsSupported,
+        rtaPollingBlocked = projectPulseRole == ProjectPulseRole.Rta && !RuntimeSecurityStatus.IsSupported
+    }
 }));
 
 app.MapPost("/checklist/probes", async (
@@ -632,6 +641,11 @@ app.MapPost("/requests/poll", (HttpContext context, IClaimPollingTrigger pollTri
     }
 
     context.Response.Headers.CacheControl = "no-store";
+    if (!RuntimeSecurityStatus.IsSupported)
+    {
+        return Results.Conflict(new { error = "RTA polling suspended. " + RuntimeSecurityStatus.Message });
+    }
+
     var queued = pollTrigger.TryRequestPoll();
     LogAdminAudit(
         adminAuditLogger,
@@ -788,7 +802,8 @@ app.MapGet("/batches.html", (HttpContext context) =>
 
     var signedInUser = context.Request.Headers["X-MS-CLIENT-PRINCIPAL-NAME"].ToString();
     return Results.Content(
-        PollBatchReconciliationPage.HtmlFor(signedInUser, projectPulseBuildVersion, projectPulseEnvironment, projectPulseRoleName),
+        RuntimeSecurityStatus.AddBanner(
+            PollBatchReconciliationPage.HtmlFor(signedInUser, projectPulseBuildVersion, projectPulseEnvironment, projectPulseRoleName), projectPulseRole == ProjectPulseRole.Rta),
         "text/html; charset=utf-8");
 });
 
@@ -805,12 +820,13 @@ app.MapGet("/requests.html", (HttpContext context) =>
 
     var signedInUser = context.Request.Headers["X-MS-CLIENT-PRINCIPAL-NAME"].ToString();
     return Results.Content(
-        UiPages.RequestHistoryPageFor(
-            signedInUser,
-            projectPulseRole == ProjectPulseRole.Rta,
-            projectPulseBuildVersion,
-            projectPulseEnvironment,
-            projectPulseRoleName),
+        RuntimeSecurityStatus.AddBanner(
+            UiPages.RequestHistoryPageFor(
+                signedInUser,
+                projectPulseRole == ProjectPulseRole.Rta,
+                projectPulseBuildVersion,
+                projectPulseEnvironment,
+                projectPulseRoleName), projectPulseRole == ProjectPulseRole.Rta),
         "text/html; charset=utf-8");
 });
 
@@ -823,7 +839,8 @@ app.MapGet("/checklist.html", (HttpContext context, ConfigurationChecklist check
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 
     return Results.Content(
-        ConfigurationChecklistPage.Render(checklist.Evaluate()),
+        RuntimeSecurityStatus.AddBanner(
+            ConfigurationChecklistPage.Render(checklist.Evaluate()), projectPulseRole == ProjectPulseRole.Rta),
         "text/html; charset=utf-8");
 });
 
@@ -840,7 +857,8 @@ app.MapGet("/ledger.html", (HttpContext context) =>
 
     var signedInUser = context.Request.Headers["X-MS-CLIENT-PRINCIPAL-NAME"].ToString();
     return Results.Content(
-        LifecycleLedgerPage.HtmlFor(signedInUser, projectPulseBuildVersion, projectPulseEnvironment, projectPulseRoleName),
+        RuntimeSecurityStatus.AddBanner(
+            LifecycleLedgerPage.HtmlFor(signedInUser, projectPulseBuildVersion, projectPulseEnvironment, projectPulseRoleName), projectPulseRole == ProjectPulseRole.Rta),
         "text/html; charset=utf-8");
 });
 
