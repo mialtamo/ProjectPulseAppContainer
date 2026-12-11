@@ -130,6 +130,7 @@ public sealed class ClaimPollingWorker(
                 null,
                 "APIM",
                 "APIM_UNAVAILABLE",
+                $"{nameof(ClaimPollingWorker)}.{nameof(RunPollAsync)}",
                 $"Project Pulse detected that the APIM health check is failing. {impact}",
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {

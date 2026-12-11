@@ -1,5 +1,10 @@
 # Change log
 
+## 2026-12-10 - Build 0.0.117
+
+- Extend the existing RTA Create Notification payload with `SOURCE=PULSE` and granular `LOCATION_IDENTIFIER` at all four existing notification call sites, preserving existing behavior and configuration.
+- Increment VERSION to 0.0.117. Customer endpoint acceptance and build validation pending.
+
 ## 2026-12-10 - Build 0.0.116
 
 - Enforce minimum loaded .NET and ASP.NET Core version 10.0.16 for RTA polling, while keeping diagnostics accessible.

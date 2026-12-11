@@ -15,6 +15,7 @@ public interface IRtaNotificationClient
         JsonElement? rtaItem,
         string failureSource,
         string failureType,
+        string locationIdentifier,
         string emailBody,
         IReadOnlyDictionary<string, string> attributes,
         CancellationToken cancellationToken);
@@ -37,6 +38,7 @@ public sealed class RtaNotificationClient(
         JsonElement? rtaItem,
         string failureSource,
         string failureType,
+        string locationIdentifier,
         string emailBody,
         IReadOnlyDictionary<string, string> attributes,
         CancellationToken cancellationToken)
@@ -87,6 +89,8 @@ public sealed class RtaNotificationClient(
 
         var payload = new NotificationPayload(
             ExternalCorrelationId: null,
+            Source: "PULSE",
+            LocationIdentifier: locationIdentifier,
             EmailSubject: Subject,
             EmailBody: Limit(emailBody, 4000),
             RequestId: GetLong(rtaItem, "REQUEST_ID"),
@@ -191,6 +195,8 @@ public sealed class RtaNotificationClient(
         [property: JsonPropertyName("EXTERNAL_CORRELATION_ID")]
         [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         string? ExternalCorrelationId,
+        [property: JsonPropertyName("SOURCE")] string Source,
+        [property: JsonPropertyName("LOCATION_IDENTIFIER")] string LocationIdentifier,
         [property: JsonPropertyName("EMAIL_SUBJECT")] string EmailSubject,
         [property: JsonPropertyName("EMAIL_BODY")] string EmailBody,
         [property: JsonPropertyName("REQUEST_ID")] long? RequestId,
