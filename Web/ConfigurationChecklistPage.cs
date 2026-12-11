@@ -66,7 +66,7 @@ public static class ConfigurationChecklistPage
         });
         const report = await response.json();
         if (report.allHealthy) {
-          document.body.innerHTML = '<main><h1>All is well</h1></main>';
+          results.textContent = 'All connection checks passed.';
           return;
         }
 
