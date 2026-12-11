@@ -161,6 +161,12 @@ app.MapPost("/checklist/probes", async (
     }
 
     context.Response.Headers.CacheControl = "no-store";
+    if (projectPulseRole == ProjectPulseRole.Rta && !RuntimeSecurityStatus.IsSupported)
+    {
+        return Results.Json(new { allHealthy = false, error = "RTA polling suspended. " + RuntimeSecurityStatus.Message },
+            statusCode: StatusCodes.Status409Conflict);
+    }
+
     var report = checklist.Evaluate();
     if (!report.CanStartWorker)
     {
@@ -823,7 +829,7 @@ app.MapGet("/requests.html", (HttpContext context) =>
         RuntimeSecurityStatus.AddBanner(
             UiPages.RequestHistoryPageFor(
                 signedInUser,
-                projectPulseRole == ProjectPulseRole.Rta,
+                projectPulseRole == ProjectPulseRole.Rta && RuntimeSecurityStatus.IsSupported,
                 projectPulseBuildVersion,
                 projectPulseEnvironment,
                 projectPulseRoleName), projectPulseRole == ProjectPulseRole.Rta),
