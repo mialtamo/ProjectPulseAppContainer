@@ -1011,6 +1011,7 @@ public sealed class ClaimProcessor(
                 claim,
                 "SERVICE_BUS",
                 "SEND_FAILURE",
+                $"{nameof(ClaimProcessor)}.{nameof(NotifyServiceBusFailureAsync)}",
                 $"Project Pulse could not send the request to Service Bus for retry. Reason: {reason}. Error: {exception.GetType().Name}: {exception.Message}",
                 attributes,
                 cancellationToken);
