@@ -85,3 +85,8 @@ The POC is not yet a production security approval. Before production:
 7. Review private networking, TLS, certificate chain and hostname configuration, dependency scanning, and deployment permissions.
 8. Validate restart, retry, recovery, and multi-replica behavior. Outage/circuit state is process-local and resets when a process restarts; the POC is configured for one replica.
 9. Establish security monitoring, incident response, backup/recovery, and a documented production review.
+
+
+## Minimum shared runtime security version
+
+Both loaded .NET and ASP.NET Core must be on .NET 10.0.16 or a later stable .NET 10 patch. On an older or undetectable version, the RTA worker does not start and manual polls return HTTP 409. The diagnostic web host remains available and displays current and required versions; this is not a mitigation for vulnerabilities affecting the web host itself. Service Bus retry processing is unchanged and displays a warning when outdated. Rebuild with patched base images, redeploy and check `/version` and `dotnet --list-runtimes`. Review the compiled minimum and deployment workflow minimum after each applicable security advisory. See https://support.microsoft.com/en-us/servicing/dotnet/net-10/2026/net-10-0-update-december-8-2026.

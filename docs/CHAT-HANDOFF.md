@@ -1,6 +1,6 @@
 # Project Pulse chat handoff
 
-Updated 2026-11-30. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
+Updated 2026-12-10. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
 
 ## Start here
 
@@ -8,11 +8,16 @@ Updated 2026-11-30. This is a working context checkpoint, not a transcript. Veri
 - Read `docs/DEVELOPMENT-PROMPT.md`, `docs/PRODUCT-SPEC.md`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, and relevant current source. Source wins over stale documentation.
 - .NET 10 ASP.NET Core on Azure Container Apps, Docker port 8080. Continuous BackgroundService; do not reintroduce Functions timer triggers or copy the legacy deployment workflow.
 - Preserve APIM response/token validation, RTA writeback, Service Bus fallback, request history, managed identity and Application Insights. POC normally uses one replica. RTA and SERVICEBUS roles are distinct.
+- Increment the root `VERSION` patch number for each application release and update `docs/CHANGELOG.md` and this handoff. The deployment workflow appends its run number to the base release.
 - Use PowerShell for Azure operational commands. Keep changes narrowly scoped; verify existing behavior, tests and deployment impact before merging. Never include secrets or real claim payloads in handoff files.
 
-## Current task
+## Completed polling change
 
 Support `POLL_INTERVAL_SECONDS=0.5` (500 ms) in `ContainerApp/ClaimPollingWorker.cs`. Prior code used integer parsing, 1-300 second clamp, 5 second fallback. Branch `fix/subsecond-polling` changes parsing to invariant finite doubles, clamps to 0.1-300 seconds and retains 5 second fallback. Existing worker awaits each cycle, then waits for the remaining target interval or a manual trigger. Long cycles do not overlap; manual triggers may bypass the wait. No other runtime behavior is intentionally changed. Configuration and architecture docs are updated. Build/runtime validation has not been performed in the chat environment; review CI and test before deploying.
+
+## Runtime security guard (2026-12-10, release 0.0.116, PR #76)
+
+Microsoft's December 8, 2026 .NET 10 security update establishes 10.0.16 as the current minimum for both the loaded .NET and ASP.NET Core runtimes. Deployment workflow commit 4cb6ec829c57e63531a610e8e06c8bd465e210da forces fresh base images and checks both runtimes before pushing; the RTA revision 0000130 was verified by the operator to run 10.0.16. The application guard on branch fix/runtime-security-guard keeps the web host available, displays detected and required versions on all five HTML routes and /version, blocks RTA worker startup, manual polls and pending-record fetches on unsupported versions. Service Bus retry processing remains unchanged by request; it still displays an upgrade warning if noncompliant. The version floor is compiled into the application and must be reviewed after future advisories, together with the build workflow floor. This is a business-processing guard, not a fix for vulnerabilities in the diagnostic web host. Upgrade or restrict access to outdated deployments promptly. Build and runtime integration checks for this application change are not yet verified.
 
 ## Continuing in a new chat
 

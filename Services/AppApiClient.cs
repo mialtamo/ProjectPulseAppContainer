@@ -22,6 +22,11 @@ public sealed class AppApiClient(
 
     public async Task<AppApiPollResult> GetPendingClaimsAsync(CancellationToken cancellationToken)
     {
+        if (!RuntimeSecurityStatus.IsSupported)
+        {
+            throw new InvalidOperationException("RTA polling suspended. " + RuntimeSecurityStatus.Message);
+        }
+
         var stopwatch = Stopwatch.StartNew();
         var result = _options.IsMockApiMode()
             ? await GetMockPendingClaimsAsync(cancellationToken)
