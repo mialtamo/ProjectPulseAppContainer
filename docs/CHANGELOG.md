@@ -1,5 +1,12 @@
 # Change log
 
+## 2026-12-10 - Build 0.0.116
+
+- Enforce minimum loaded .NET and ASP.NET Core version 10.0.16 for RTA polling, while keeping diagnostics accessible.
+- Display installed and required runtime versions on HTML pages and /version; reject automatic and manual RTA pulls on noncompliant runtimes.
+- Preserve Service Bus retry processing; show a security warning when outdated.
+- Bump VERSION to 0.0.116. Build and integration verification pending.
+
 ## 2026-11-06 — Build 0.0.108
 
 - Normalized configured HTTP base URLs and endpoint paths across RTA, APIM, health checks, status writebacks, and admin notifications. Leading/trailing slashes are optional; URL joins avoid duplicate path separators and preserve base URL prefixes.
