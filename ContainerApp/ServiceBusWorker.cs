@@ -196,6 +196,7 @@ public sealed class ServiceBusWorker(
                 itemDocument.RootElement,
                 "SERVICEBUS",
                 "APIM_RETRY_DEADLINE_MISSED",
+                $"{nameof(ServiceBusWorker)}.{nameof(NotifyExpiredClaimFailureAsync)}",
                 "The Service Bus record reached its hard 10-minute deadline before Project Pulse could send the final status to RTA.",
                 attributes,
                 cancellationToken);
@@ -740,6 +741,7 @@ public sealed class ServiceBusWorker(
             itemDocument.RootElement,
             exception is null ? "RTA" : "SERVICE_BUS",
             failureType,
+            $"{nameof(ServiceBusWorker)}.{nameof(NotifyWritebackFailureAsync)}",
             message + (exception is null ? string.Empty : $" Error: {exception.GetType().Name}: {exception.Message}"),
             attributes,
             cancellationToken);
