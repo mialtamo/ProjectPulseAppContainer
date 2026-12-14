@@ -1,6 +1,6 @@
 # Project Pulse chat handoff
 
-Updated 2026-12-10. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
+Updated 2026-12-14. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
 
 ## Start here
 
@@ -22,6 +22,10 @@ Microsoft's December 8, 2026 .NET 10 security update establishes 10.0.16 as the 
 ## RTA notification contract (release 0.0.117)
 
 Customer added top-level SOURCE and LOCATION_IDENTIFIER to the existing Create Notification API. Modify the existing `Services/RtaNotificationClient.cs` only as the centralized sender; its interface and four existing call sites now supply SOURCE=PULSE and component/method location. Preserve existing FAILURE_SOURCE and FAILURE_TYPE attributes, request identifiers, auth, endpoint settings, triggers and retries. Do not create parallel notification services or add configuration. Build and customer API acceptance not yet verified.
+
+## DOCMP status writeback (release 0.0.118)
+
+Customer requires API_CALL_HISTORY.RESPONSE_HTTP_STATUS_CODE to reflect the DOCMP error-envelope status rather than the APIM transport status when they differ. Extend existing ClaimProcessor.TryParseApimError to capture numeric 400-599 status for DOCMP envelopes identified by errorCode, pass it only to the initial/update RTA error writeback builders, and fall back to actual APIM status otherwise. Keep actual HTTP telemetry, retry decisions, response-token validation and raw response unchanged. Build and customer acceptance pending.
 
 ## Continuing in a new chat
 
