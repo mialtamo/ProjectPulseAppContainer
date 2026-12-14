@@ -1,5 +1,11 @@
 # Change log
 
+## 2026-12-14 - Build 0.0.118
+
+- Report the DOCMP error-envelope numeric status (400-599) in RTA API_CALL_HISTORY.RESPONSE_HTTP_STATUS_CODE for initial and update requests, falling back to the actual APIM HTTP status if absent or invalid.
+- Preserve actual APIM transport status for telemetry, internal request history, retry decisions and response validation. Preserve raw response and existing failure classification.
+- Bump VERSION to 0.0.118. Build and integration verification pending.
+
 ## 2026-12-10 - Build 0.0.117
 
 - Extend the existing RTA Create Notification payload with `SOURCE=PULSE` and granular `LOCATION_IDENTIFIER` at all four existing notification call sites, preserving existing behavior and configuration.
