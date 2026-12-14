@@ -554,6 +554,7 @@ public sealed class ClaimProcessor(
                         rtaWritebackGate,
                         apimError.Message,
                         apimError.Stack,
+                        rtaResponseStatusCode: apimError.DocmpStatusCode,
                         outboundApimRequestBody: outboundPayloadJson,
                         pollRunId: pollRunId,
                         pollRecordOrdinal: pollRecordOrdinal);
@@ -1288,7 +1289,8 @@ public sealed class ClaimProcessor(
         string? outboundApimRequestBody = null,
         string? pollRunId = null,
         int pollRecordOrdinal = 0,
-        DateTimeOffset? retryUntilUtc = null)
+        DateTimeOffset? retryUntilUtc = null,
+        int? rtaResponseStatusCode = null)
     {
         if (string.IsNullOrWhiteSpace(responseJson))
         {
@@ -1387,7 +1389,7 @@ public sealed class ClaimProcessor(
                     ? BuildUpdateRtaStatusPayload(
                         originatingRequest,
                         rawApimResponseBody ?? responseJson,
-                        apimStatusCode,
+                        rtaResponseStatusCode ?? apimStatusCode,
                         apimResponseReceivedAtUtc,
                         apimResponseTimeMs,
                         _options.ApimBaseUrl,
@@ -1402,7 +1404,7 @@ public sealed class ClaimProcessor(
                         item,
                         originatingRequest,
                         rawApimResponseBody ?? responseJson,
-                        apimStatusCode,
+                        rtaResponseStatusCode ?? apimStatusCode,
                         apimResponseReceivedAtUtc,
                         apimResponseTimeMs,
                         _options.ApimBaseUrl,
@@ -1985,7 +1987,7 @@ public sealed class ClaimProcessor(
         return !string.IsNullOrWhiteSpace(correlationId);
     }
 
-    private sealed record ApimErrorDetails(string? Code, string Message, string? Stack, bool IsDocmpErrorEnvelope);
+    private sealed record ApimErrorDetails(string? Code, string Message, string? Stack, bool IsDocmpErrorEnvelope, int? DocmpStatusCode);
 
     private static bool TryParseApimError(string responseJson, int httpStatusCode, out ApimErrorDetails error)
     {
@@ -2098,7 +2100,12 @@ public sealed class ClaimProcessor(
                 code,
                 combinedMessage,
                 stack,
-                !string.IsNullOrWhiteSpace(docmpErrorCode));
+                !string.IsNullOrWhiteSpace(docmpErrorCode),
+                !string.IsNullOrWhiteSpace(docmpErrorCode) &&
+                    status.ValueKind == JsonValueKind.Number &&
+                    status.TryGetInt32(out var docmpStatusCode) &&
+                    docmpStatusCode is >= 400 and <= 599
+                    ? docmpStatusCode : null);
             return true;
         }
         catch (JsonException)
