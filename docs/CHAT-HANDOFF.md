@@ -1,6 +1,6 @@
 # Project Pulse chat handoff
 
-Updated 2026-12-14. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
+Updated 2026-12-17. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
 
 ## Start here
 
@@ -26,6 +26,10 @@ Customer added top-level SOURCE and LOCATION_IDENTIFIER to the existing Create N
 ## DOCMP status writeback (release 0.0.118)
 
 Customer requires API_CALL_HISTORY.RESPONSE_HTTP_STATUS_CODE to reflect the DOCMP error-envelope status rather than the APIM transport status when they differ. Extend existing ClaimProcessor.TryParseApimError to capture numeric 400-599 status for DOCMP envelopes identified by errorCode, pass it only to the initial/update RTA error writeback builders, and fall back to actual APIM status otherwise. Keep actual HTTP telemetry, retry decisions, response-token validation and raw response unchanged. Build and customer acceptance pending.
+
+## DOCMP trace ID mapping (release 0.0.119)
+
+Customer requires API_CALL_HISTORY.EXTERNAL_CORRELATION_ID on INITIAL_REQUEST and UPDATE_REQUEST success and failure writebacks to contain the x-docmp-traceid response header from DOCMP through APIM. Reuse existing serialized response headers, including saved headers on exhausted APIM retries, and one shared case-insensitive extractor in ClaimProcessor. Missing, empty or whitespace-only values produce explicit JSON null without blocking processing. Direct RTA writeback retries already persist the exact serialized payload. Preserve the original RTA correlation ID, idempotency key, status mapping, notification contract and validation. No new configuration. Build and customer integration validation pending; APIM forwarding not independently verified.
 
 ## Continuing in a new chat
 
