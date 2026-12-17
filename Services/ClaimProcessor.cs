@@ -1038,13 +1038,12 @@ public sealed class ClaimProcessor(
             var claim = claims[i];
             var uniqueId = GetCorrelationId(claim);
             TryGetScalar(claim, "REQUEST_ID", out var requestId);
-            TryGetScalar(claim, "IDEMPOTENCY_KEY", out var idempotencyKey);
             var queuedAtUtc = retryContext?.QueuedAtUtc ?? DateTimeOffset.UtcNow;
 
             var envelope = new RetryEnvelope(
                 uniqueId,
                 string.IsNullOrWhiteSpace(requestId) ? null : requestId,
-                string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey,
+                null,
                 reason,
                 queuedAtUtc,
                 claim.GetRawText(),
@@ -1474,7 +1473,7 @@ public sealed class ClaimProcessor(
                     RtaWritebackRetryEnvelope.TypeName,
                     correlationId,
                     GetScalar(originatingRequest, "REQUEST_ID"),
-                    GetScalar(originatingRequest, "IDEMPOTENCY_KEY"),
+                    null,
                     "RtaStatusWritebackFailed",
                     queuedAtUtc,
                     retryUntilUtc ?? queuedAtUtc.AddMinutes(_options.ServiceBusMessageTtlMinutes),
@@ -1525,6 +1524,35 @@ public sealed class ClaimProcessor(
             : HttpMethod.Post.Method;
     }
 
+    // Both live responses and exhausted APIM retries carry the existing serialized
+    // response headers. Use the same extraction for initial and update writebacks.
+    private static string? GetDocmpTraceId(string responseHeaders)
+    {
+        foreach (var line in responseHeaders.Split("\r\n", StringSplitOptions.None))
+        {
+            var separator = line.IndexOf(':');
+            if (separator < 0 ||
+                !string.Equals(line[..separator], "x-docmp-traceid", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // SerializeApimResponseHeaders inserts one space after the colon.
+            var value = line[(separator + 1)..];
+            if (value.StartsWith(' '))
+            {
+                value = value[1..];
+            }
+
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
     private static JsonObject BuildInitialRtaStatusPayload(
         JsonElement apimResponse,
         JsonElement originatingRequest,
@@ -1555,8 +1583,7 @@ public sealed class ClaimProcessor(
         // contract name used here for the captured APIM response headers.
         var apiCallHistory = new JsonObject();
         CopyJsonProperty(originatingRequest, apiCallHistory, "REQUEST_ID");
-        CopyJsonProperty(originatingRequest, apiCallHistory, "IDEMPOTENCY_KEY");
-        apiCallHistory["EXTERNAL_CORRELATION_ID"] = null;
+        apiCallHistory["EXTERNAL_CORRELATION_ID"] = GetDocmpTraceId(apimResponseHeaders);
         CopyJsonProperty(originatingRequest, apiCallHistory, "CORRELATION_ID");
         apiCallHistory["IDENTIFIER"] = "initial-accum-request";
         apiCallHistory["HTTP_METHOD"] = apimHttpMethod;
@@ -1664,8 +1691,7 @@ public sealed class ClaimProcessor(
 
         var apiCallHistory = new JsonObject();
         CopyJsonProperty(originatingRequest, apiCallHistory, "REQUEST_ID");
-        CopyJsonProperty(originatingRequest, apiCallHistory, "IDEMPOTENCY_KEY");
-        apiCallHistory["EXTERNAL_CORRELATION_ID"] = null;
+        apiCallHistory["EXTERNAL_CORRELATION_ID"] = GetDocmpTraceId(apimResponseHeaders);
         CopyJsonProperty(originatingRequest, apiCallHistory, "CORRELATION_ID");
         apiCallHistory["IDENTIFIER"] = "update-accum-request";
         apiCallHistory["HTTP_METHOD"] = apimHttpMethod;
@@ -1830,7 +1856,6 @@ public sealed class ClaimProcessor(
         var payload = new JsonObject();
         CopyJsonProperty(originatingRequest, payload, "REQUEST_ID");
         CopyJsonProperty(originatingRequest, payload, "CORRELATION_ID");
-        CopyJsonProperty(originatingRequest, payload, "IDEMPOTENCY_KEY");
         CopyJsonProperty(originatingRequest, payload, "REQUEST_TYPE");
 
         SetFromResponse(payload, apimResponse, "REQUEST_STATUS_TYPE", "REQUEST_STATUS_TYPE", "STATUS");

@@ -179,8 +179,7 @@ public sealed class ServiceBusWorker(
         using var itemDocument = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             REQUEST_ID = envelope.RequestId,
-            CORRELATION_ID = envelope.UniqueId,
-            IDEMPOTENCY_KEY = envelope.IdempotencyKey
+            CORRELATION_ID = envelope.UniqueId
         }));
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -596,6 +595,26 @@ public sealed class ServiceBusWorker(
         try
         {
             using var payload = JsonDocument.Parse(envelope.WritebackPayload);
+            // Messages queued before the RTA contract change can still contain the
+            // retired field. Remove only that field before replaying the stored PUT.
+            if (payload.RootElement.ValueKind == JsonValueKind.Object &&
+                (payload.RootElement.TryGetProperty("IDEMPOTENCY_KEY", out _) ||
+                 (payload.RootElement.TryGetProperty("API_CALL_HISTORY", out var history) &&
+                  history.ValueKind == JsonValueKind.Object &&
+                  history.TryGetProperty("IDEMPOTENCY_KEY", out _))))
+            {
+                var updated = System.Text.Json.Nodes.JsonNode.Parse(envelope.WritebackPayload)
+                    as System.Text.Json.Nodes.JsonObject;
+                if (updated is not null)
+                {
+                    updated.Remove("IDEMPOTENCY_KEY");
+                    if (updated["API_CALL_HISTORY"] is System.Text.Json.Nodes.JsonObject apiHistory)
+                    {
+                        apiHistory.Remove("IDEMPOTENCY_KEY");
+                    }
+                    envelope = envelope with { WritebackPayload = updated.ToJsonString() };
+                }
+            }
         }
         catch (JsonException ex)
         {
@@ -721,8 +740,7 @@ public sealed class ServiceBusWorker(
         using var itemDocument = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             REQUEST_ID = envelope.RequestId,
-            CORRELATION_ID = envelope.CorrelationId,
-            IDEMPOTENCY_KEY = envelope.IdempotencyKey
+            CORRELATION_ID = envelope.CorrelationId
         }));
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
         {

@@ -364,8 +364,7 @@ public sealed class ClaimPollingWorker(
         {
             foreach (var property in claim.EnumerateObject())
             {
-                if (string.Equals(property.Name, "CORRELATION_ID", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(property.Name, "IDEMPOTENCY_KEY", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(property.Name, "CORRELATION_ID", StringComparison.OrdinalIgnoreCase))
                 {
                     var value = property.Value.ValueKind == JsonValueKind.String
                         ? property.Value.GetString()

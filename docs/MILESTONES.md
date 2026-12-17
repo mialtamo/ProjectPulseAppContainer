@@ -24,7 +24,7 @@ Remaining: exercise and document the full failure/recovery matrix in the target 
 
 ## M4 - Idempotency and duplicate protection — In progress
 
-Correlation and idempotency values are propagated through the processing path. The per-record `IDEMPOTENCY_KEY` is sent to APIM in the `Idempotency-Key` header; downstream forwarding and duplicate-prevention behavior still require environment validation.
+Correlation and idempotency values are propagated through the processing path. RTA no longer supplies or requires `IDEMPOTENCY_KEY` in JSON. The separate `Idempotency-Key` HTTP header remains unchanged: Pulse accepts a legacy input value if present, otherwise uses its existing per-batch ID fallback. Downstream idempotency across retries is not guaranteed by that fallback.
 
 Remaining: establish and validate duplicate behavior across redelivery, Service Bus replay, process restarts, and RTA polling. Propagating an idempotency key alone does not prove end-to-end duplicate prevention.
 

@@ -1,5 +1,13 @@
 # Change log
 
+## 2026-12-17 - Build 0.0.119
+
+- Remove retired IDEMPOTENCY_KEY from RTA initial/update/legacy writebacks, notifications and polling identity fallback; omit absent legacy key from new queue envelopes. Remove the retired field from old queued RTA PUT bodies before direct retry. Keep existing HTTP Idempotency-Key behavior for compatibility.
+
+- Populate RTA API_CALL_HISTORY.EXTERNAL_CORRELATION_ID from the DOCMP x-docmp-traceid response header for initial and update success and failure writebacks.
+- Missing, empty or whitespace-only values remain explicit JSON null. Reuse captured APIM response headers on exhausted retries and preserve serialized payloads on direct RTA writeback retries.
+- No new settings, notification changes or retry behavior changes. Build and customer integration validation pending.
+
 ## 2026-12-14 - Build 0.0.118
 
 - Report the DOCMP error-envelope numeric status (400-599) in RTA API_CALL_HISTORY.RESPONSE_HTTP_STATUS_CODE for initial and update requests, falling back to the actual APIM HTTP status if absent or invalid.
