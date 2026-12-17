@@ -79,7 +79,6 @@ public sealed class RtaNotificationClient(
 
         AddItemAttribute(rtaItem, notificationAttributes, "REQUEST_TYPE");
         AddItemAttribute(rtaItem, notificationAttributes, "CORRELATION_ID");
-        AddItemAttribute(rtaItem, notificationAttributes, "IDEMPOTENCY_KEY");
         foreach (var attribute in attributes)
         {
             notificationAttributes.Add(new NotificationAttribute(
