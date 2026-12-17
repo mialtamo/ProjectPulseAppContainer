@@ -3,6 +3,7 @@ namespace ProjectPulse.Processor.Models;
 public sealed record RetryEnvelope(
     string UniqueId,
     string? RequestId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? IdempotencyKey,
     string Reason,
     DateTimeOffset QueuedAtUtc,
@@ -28,6 +29,7 @@ public sealed record RtaWritebackRetryEnvelope(
     string MessageType,
     string UniqueId,
     string? RequestId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? IdempotencyKey,
     string Reason,
     DateTimeOffset QueuedAtUtc,
