@@ -1038,13 +1038,12 @@ public sealed class ClaimProcessor(
             var claim = claims[i];
             var uniqueId = GetCorrelationId(claim);
             TryGetScalar(claim, "REQUEST_ID", out var requestId);
-            TryGetScalar(claim, "IDEMPOTENCY_KEY", out var idempotencyKey);
             var queuedAtUtc = retryContext?.QueuedAtUtc ?? DateTimeOffset.UtcNow;
 
             var envelope = new RetryEnvelope(
                 uniqueId,
                 string.IsNullOrWhiteSpace(requestId) ? null : requestId,
-                string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey,
+                null,
                 reason,
                 queuedAtUtc,
                 claim.GetRawText(),
@@ -1474,7 +1473,7 @@ public sealed class ClaimProcessor(
                     RtaWritebackRetryEnvelope.TypeName,
                     correlationId,
                     GetScalar(originatingRequest, "REQUEST_ID"),
-                    GetScalar(originatingRequest, "IDEMPOTENCY_KEY"),
+                    null,
                     "RtaStatusWritebackFailed",
                     queuedAtUtc,
                     retryUntilUtc ?? queuedAtUtc.AddMinutes(_options.ServiceBusMessageTtlMinutes),
@@ -1584,7 +1583,6 @@ public sealed class ClaimProcessor(
         // contract name used here for the captured APIM response headers.
         var apiCallHistory = new JsonObject();
         CopyJsonProperty(originatingRequest, apiCallHistory, "REQUEST_ID");
-        CopyJsonProperty(originatingRequest, apiCallHistory, "IDEMPOTENCY_KEY");
         apiCallHistory["EXTERNAL_CORRELATION_ID"] = GetDocmpTraceId(apimResponseHeaders);
         CopyJsonProperty(originatingRequest, apiCallHistory, "CORRELATION_ID");
         apiCallHistory["IDENTIFIER"] = "initial-accum-request";
@@ -1693,7 +1691,6 @@ public sealed class ClaimProcessor(
 
         var apiCallHistory = new JsonObject();
         CopyJsonProperty(originatingRequest, apiCallHistory, "REQUEST_ID");
-        CopyJsonProperty(originatingRequest, apiCallHistory, "IDEMPOTENCY_KEY");
         apiCallHistory["EXTERNAL_CORRELATION_ID"] = GetDocmpTraceId(apimResponseHeaders);
         CopyJsonProperty(originatingRequest, apiCallHistory, "CORRELATION_ID");
         apiCallHistory["IDENTIFIER"] = "update-accum-request";
@@ -1859,7 +1856,6 @@ public sealed class ClaimProcessor(
         var payload = new JsonObject();
         CopyJsonProperty(originatingRequest, payload, "REQUEST_ID");
         CopyJsonProperty(originatingRequest, payload, "CORRELATION_ID");
-        CopyJsonProperty(originatingRequest, payload, "IDEMPOTENCY_KEY");
         CopyJsonProperty(originatingRequest, payload, "REQUEST_TYPE");
 
         SetFromResponse(payload, apimResponse, "REQUEST_STATUS_TYPE", "REQUEST_STATUS_TYPE", "STATUS");
