@@ -1525,6 +1525,35 @@ public sealed class ClaimProcessor(
             : HttpMethod.Post.Method;
     }
 
+    // Both live responses and exhausted APIM retries carry the existing serialized
+    // response headers. Use the same extraction for initial and update writebacks.
+    private static string? GetDocmpTraceId(string responseHeaders)
+    {
+        foreach (var line in responseHeaders.Split("\r\n", StringSplitOptions.None))
+        {
+            var separator = line.IndexOf(':');
+            if (separator < 0 ||
+                !string.Equals(line[..separator], "x-docmp-traceid", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // SerializeApimResponseHeaders inserts one space after the colon.
+            var value = line[(separator + 1)..];
+            if (value.StartsWith(' '))
+            {
+                value = value[1..];
+            }
+
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
     private static JsonObject BuildInitialRtaStatusPayload(
         JsonElement apimResponse,
         JsonElement originatingRequest,
@@ -1556,7 +1585,7 @@ public sealed class ClaimProcessor(
         var apiCallHistory = new JsonObject();
         CopyJsonProperty(originatingRequest, apiCallHistory, "REQUEST_ID");
         CopyJsonProperty(originatingRequest, apiCallHistory, "IDEMPOTENCY_KEY");
-        apiCallHistory["EXTERNAL_CORRELATION_ID"] = null;
+        apiCallHistory["EXTERNAL_CORRELATION_ID"] = GetDocmpTraceId(apimResponseHeaders);
         CopyJsonProperty(originatingRequest, apiCallHistory, "CORRELATION_ID");
         apiCallHistory["IDENTIFIER"] = "initial-accum-request";
         apiCallHistory["HTTP_METHOD"] = apimHttpMethod;
@@ -1665,7 +1694,7 @@ public sealed class ClaimProcessor(
         var apiCallHistory = new JsonObject();
         CopyJsonProperty(originatingRequest, apiCallHistory, "REQUEST_ID");
         CopyJsonProperty(originatingRequest, apiCallHistory, "IDEMPOTENCY_KEY");
-        apiCallHistory["EXTERNAL_CORRELATION_ID"] = null;
+        apiCallHistory["EXTERNAL_CORRELATION_ID"] = GetDocmpTraceId(apimResponseHeaders);
         CopyJsonProperty(originatingRequest, apiCallHistory, "CORRELATION_ID");
         apiCallHistory["IDENTIFIER"] = "update-accum-request";
         apiCallHistory["HTTP_METHOD"] = apimHttpMethod;
