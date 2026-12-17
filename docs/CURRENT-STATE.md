@@ -55,3 +55,6 @@ The documented POC target uses one minimum and one maximum replica. Production s
 - Automated production retention/deletion policy for history blobs and table rows; current cleanup is manual and admin-triggered.
 - Production-grade security review, networking, and operational alerting.
 - Sustained throughput limits and production scale targets.
+
+
+Normal APIM retry exhaustion now attempts an RTA Create Notification for the affected claim using `ClaimProcessor.FinalizeApimRetryAsync`, even if the final failure-status PUT succeeds or writeback is disabled. `APIM_RETRY_WINDOW_EXHAUSTED` is the notification failure type. A failed notification is logged without changing final writeback behavior. An unprocessed message automatically expired by Service Bus without a DLQ delivery still cannot be notified by this path.

@@ -1,5 +1,12 @@
 # Change log
 
+## 2026-12-17 - Build 0.0.120
+
+- Send an RTA Create Notification for each normal terminal APIM retry exhaustion using the existing notification client, independently of the final failure-status writeback outcome.
+- Include retry count, original deadline and last known APIM status; avoid sending raw response bodies in the new notification.
+- Record notification success/failure in logs and exhaustion telemetry. Preserve existing retry deadlines and other notification triggers. Broker expiry before processing remains a separate limitation; delivery and deduplication across redelivery are not guaranteed.
+- Increment VERSION to 0.0.120. Build and customer integration validation pending.
+
 ## 2026-12-17 - Build 0.0.119
 
 - Remove retired IDEMPOTENCY_KEY from RTA initial/update/legacy writebacks, notifications and polling identity fallback; omit absent legacy key from new queue envelopes. Remove the retired field from old queued RTA PUT bodies before direct retry. Keep existing HTTP Idempotency-Key behavior for compatibility.
