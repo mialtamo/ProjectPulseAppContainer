@@ -1094,6 +1094,45 @@ public sealed class ClaimProcessor(
             statusCode,
             envelope.RetryAttempt);
 
+        // A successful failure-status PUT does not notify operators of the APIM outage.
+        // Attempt the existing notification API once per terminal processing invocation,
+        // independently of writeback success or whether writeback is enabled.
+        var retryUntilUtc = envelope.RetryUntilUtc
+            ?? envelope.QueuedAtUtc.AddMinutes(_options.ServiceBusMessageTtlMinutes);
+        var notificationSent = false;
+        try
+        {
+            notificationSent = await rtaNotificationClient.SendFailureAsync(
+                claim,
+                "APIM",
+                "APIM_RETRY_WINDOW_EXHAUSTED",
+                $"{nameof(ClaimProcessor)}.{nameof(FinalizeApimRetryAsync)}",
+                $"Project Pulse exhausted the {_options.ServiceBusMessageTtlMinutes}-minute APIM retry window. The record could not be processed by DOCMP. Last APIM status: {envelope.LastHttpStatusCode?.ToString() ?? "Unavailable"}.",
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["RETRY_ATTEMPT"] = envelope.RetryAttempt.ToString(),
+                    ["RETRY_UNTIL_UTC"] = retryUntilUtc.ToString("O"),
+                    ["LAST_APIM_HTTP_STATUS"] = envelope.LastHttpStatusCode?.ToString() ?? "N/A"
+                },
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "APIM retry exhaustion notification failed for claim {UniqueId}.", envelope.UniqueId);
+            telemetry.TrackException(ex);
+        }
+
+        if (!notificationSent)
+        {
+            logger.LogError(
+                "APIM retry exhaustion notification was not confirmed for claim {UniqueId}. Continuing final RTA status writeback.",
+                envelope.UniqueId);
+        }
+
         var succeeded = !_options.RtaStatusWritebackEnabled;
         var finalReason = "ApimRetryWindowExhausted";
         if (_options.RtaStatusWritebackEnabled)
@@ -1163,7 +1202,8 @@ public sealed class ClaimProcessor(
         {
             ["uniqueId"] = envelope.UniqueId,
             ["lastHttpStatus"] = statusCode.ToString(),
-            ["retryAttempt"] = envelope.RetryAttempt.ToString()
+            ["retryAttempt"] = envelope.RetryAttempt.ToString(),
+            ["notificationSent"] = notificationSent.ToString()
         });
 
         return BuildResults(
