@@ -29,7 +29,11 @@ Customer requires API_CALL_HISTORY.RESPONSE_HTTP_STATUS_CODE to reflect the DOCM
 
 ## DOCMP trace ID mapping (release 0.0.119)
 
-Customer requires API_CALL_HISTORY.EXTERNAL_CORRELATION_ID on INITIAL_REQUEST and UPDATE_REQUEST success and failure writebacks to contain the x-docmp-traceid response header from DOCMP through APIM. Reuse existing serialized response headers, including saved headers on exhausted APIM retries, and one shared case-insensitive extractor in ClaimProcessor. Missing, empty or whitespace-only values produce explicit JSON null without blocking processing. Direct RTA writeback retries already persist the exact serialized payload. Preserve the original RTA correlation ID, idempotency key, status mapping, notification contract and validation. No new configuration. Build and customer integration validation pending; APIM forwarding not independently verified.
+Customer requires API_CALL_HISTORY.EXTERNAL_CORRELATION_ID on INITIAL_REQUEST and UPDATE_REQUEST success and failure writebacks to contain the x-docmp-traceid response header from DOCMP through APIM. Reuse existing serialized response headers, including saved headers on exhausted APIM retries, and one shared case-insensitive extractor in ClaimProcessor. Missing, empty or whitespace-only values produce explicit JSON null without blocking processing. Direct RTA writeback retries already persist the exact serialized payload. Preserve the original RTA correlation ID, status mapping, notification contract and validation. No new configuration. Build and customer integration validation pending; APIM forwarding not independently verified.
+
+## Retired RTA JSON idempotency field (same unreleased 0.0.119, PR #79)
+
+Customer removed IDEMPOTENCY_KEY from the RTA JSON contract. Omit it from initial/update/legacy RTA writeback and notification attributes; remove it from previously queued direct RTA writebacks before retry. Polling duplicate observation uses correlation ID. New retry envelopes omit the absent legacy key; old envelopes remain readable. The separate APIM HTTP Idempotency-Key header is retained, with the preexisting optional legacy input and batch ID fallback; no assumption that DOCMP removed this HTTP header requirement. Raw historical payloads are unchanged. Build/integration verification pending.
 
 ## Continuing in a new chat
 
