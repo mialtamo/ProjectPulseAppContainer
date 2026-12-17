@@ -26,7 +26,7 @@ ServiceBusWorker
 
 ## Request routing and translation
 
-Project Pulse processes each RTA record separately. The root-level `REQUEST_TYPE` selects the APIM operation: `UPDATE_REQUEST` uses the configured relative update path with HTTP PUT; other requests use the general adjudication path with HTTP POST. If the update path is unset, update requests fall back to the general path. Update bodies are mapped from `UPDATE_REQUEST_METADATA` into the downstream update contract, including accumulator adjustment items. The record's `IDEMPOTENCY_KEY` is sent as the `Idempotency-Key` header for APIM to forward downstream. Update writeback sets `INITIAL_REQUEST_METADATA` to null and stores the raw APIM response JSON in `UPDATE_REQUEST_METADATA`; initial-request handling is unchanged.
+Project Pulse processes each RTA record separately. The root-level `REQUEST_TYPE` selects the APIM operation: `UPDATE_REQUEST` uses the configured relative update path with HTTP PUT; other requests use the general adjudication path with HTTP POST. If the update path is unset, update requests fall back to the general path. Update bodies are mapped from `UPDATE_REQUEST_METADATA` into the downstream update contract, including accumulator adjustment items. RTA no longer supplies or requires `IDEMPOTENCY_KEY` in JSON. The separate `Idempotency-Key` HTTP header remains unchanged: Pulse accepts a legacy input value if present, otherwise uses its existing per-batch ID fallback. Downstream idempotency across retries is not guaranteed by that fallback. Update writeback sets `INITIAL_REQUEST_METADATA` to null and stores the raw APIM response JSON in `UPDATE_REQUEST_METADATA`; initial-request handling is unchanged.
 
 ## Polling model
 
