@@ -179,8 +179,7 @@ public sealed class ServiceBusWorker(
         using var itemDocument = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             REQUEST_ID = envelope.RequestId,
-            CORRELATION_ID = envelope.UniqueId,
-            IDEMPOTENCY_KEY = envelope.IdempotencyKey
+            CORRELATION_ID = envelope.UniqueId
         }));
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -721,8 +720,7 @@ public sealed class ServiceBusWorker(
         using var itemDocument = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             REQUEST_ID = envelope.RequestId,
-            CORRELATION_ID = envelope.CorrelationId,
-            IDEMPOTENCY_KEY = envelope.IdempotencyKey
+            CORRELATION_ID = envelope.CorrelationId
         }));
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
         {
