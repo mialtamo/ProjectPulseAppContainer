@@ -42,3 +42,7 @@ Customer broke APIM connectivity, observed claims buffered to Service Bus, but r
 ## Continuing in a new chat
 
 Ask ChatGPT to read this file and the development prompt from GitHub, inspect latest main and any outstanding PRs, and continue from verified repository state. Update this checkpoint after meaningful changes with decisions, files, PR/commit identifiers, test results, unresolved issues and next steps. Older conversation-only decisions may be missing; do not infer them as facts.
+
+## 0.0.121 proposed consolidated notifications
+
+Shared table reservation throttles generic admin notifications across roles. RTA_NOTIFICATION_REPEAT_SECONDS defaults to 3600. Validated DOCMP unavailable responses trigger notification and retry; APIM health failures attempt notification each poll subject to throttle. Per-record APIM exhaustion suppressed. This is incomplete: no recovery reset or independent DOCMP health probe, so reminders require observed failures and new outages within the cooldown are suppressed. Do not merge before completing and validating these behaviors.
