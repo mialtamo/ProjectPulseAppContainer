@@ -1,3 +1,5 @@
+using Azure;
+using Azure.Data.Tables;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -34,6 +36,9 @@ public sealed class RtaNotificationClient(
     };
     private readonly ClaimProcessorOptions _options = options.Value;
 
+    private readonly SemaphoreSlim _notificationGate = new(1, 1);
+    private DateTimeOffset _nextNotificationUtc = DateTimeOffset.MinValue;
+
     public async Task<bool> SendFailureAsync(
         JsonElement? rtaItem,
         string failureSource,
@@ -42,6 +47,83 @@ public sealed class RtaNotificationClient(
         string emailBody,
         IReadOnlyDictionary<string, string> attributes,
         CancellationToken cancellationToken)
+    {
+        // Terminal record failures remain in request history and RTA writeback, not admin email.
+        if (failureType == "APIM_RETRY_WINDOW_EXHAUSTED")
+            return false;
+
+        await _notificationGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (DateTimeOffset.UtcNow < _nextNotificationUtc)
+                return false;
+
+            var storage = Environment.GetEnvironmentVariable("RequestHistoryStorageConnectionString")
+                ?? Environment.GetEnvironmentVariable("AzureWebJobsStorage");
+            if (string.IsNullOrWhiteSpace(storage))
+            {
+                logger.LogError("Consolidated notification requires shared request history storage.");
+                return false;
+            }
+
+            var table = new TableClient(storage, _options.RequestHistoryTableName);
+            await table.CreateIfNotExistsAsync(cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            var repeat = int.TryParse(Environment.GetEnvironmentVariable("RTA_NOTIFICATION_REPEAT_SECONDS"), out var seconds)
+                ? Math.Clamp(seconds, 60, 86400) : 3600;
+            var existing = await table.GetEntityIfExistsAsync<TableEntity>("!notifications", "integration", cancellationToken: cancellationToken);
+            if (existing.HasValue && existing.Value.GetDateTimeOffset("NextUtc") is DateTimeOffset next && next > now)
+            {
+                _nextNotificationUtc = next;
+                return false;
+            }
+
+            var reservation = new TableEntity("!notifications", "integration")
+            {
+                ["NextUtc"] = now.AddSeconds(repeat),
+                ["Owner"] = Guid.NewGuid().ToString("N")
+            };
+            try
+            {
+                if (existing.HasValue)
+                    await table.UpdateEntityAsync(reservation, existing.Value.ETag, TableUpdateMode.Replace, cancellationToken);
+                else
+                    await table.AddEntityAsync(reservation, cancellationToken);
+            }
+            catch (RequestFailedException ex) when (ex.Status is 409 or 412)
+            {
+                return false;
+            }
+
+            _nextNotificationUtc = now.AddSeconds(repeat);
+            var sent = await SendCoreAsync(null, failureSource, failureType, locationIdentifier,
+                "Project Pulse has detected a critical integration failure that is preventing normal request processing. Please investigate the Project Pulse application logs for additional details.",
+                new Dictionary<string, string>(), cancellationToken);
+            if (!sent)
+            {
+                // Release only our own reservation, never another replica's.
+                var current = await table.GetEntityIfExistsAsync<TableEntity>("!notifications", "integration", cancellationToken: cancellationToken);
+                if (current.HasValue && current.Value.GetString("Owner") == reservation.GetString("Owner"))
+                    await table.DeleteEntityAsync(current.Value.PartitionKey, current.Value.RowKey, current.Value.ETag, cancellationToken);
+                _nextNotificationUtc = DateTimeOffset.MinValue;
+            }
+            return sent;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(ex, "Consolidated notification coordination failed.");
+            return false;
+        }
+        finally
+        {
+            _notificationGate.Release();
+        }
+    }
+
+    private async Task<bool> SendCoreAsync(
+        JsonElement? rtaItem, string failureSource, string failureType,
+        string locationIdentifier, string emailBody,
+        IReadOnlyDictionary<string, string> attributes, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_options.RTANotificationsBaseURL))
         {
