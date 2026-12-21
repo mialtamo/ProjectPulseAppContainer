@@ -71,3 +71,9 @@
 - Bumped the ACR image tag in `VERSION` to `0.0.86`. This tag is separate from the UI version label and Azure revision number. The deployment workflow targets both the RTA and Service Bus Container Apps; rollout completion should be confirmed by checking each app's latest ready revision.
 
 The ledger was merged in [PR #37](https://github.com/mialtamo/ProjectPulseAppContainer/pull/37). The build tag is an image identifier, not an assertion that Azure has finished making the resulting revision ready.
+
+## 0.0.121 (proposed)
+
+- Consolidate admin notifications across replicas using shared request-history table reservations; default repeat interval 3600 seconds on observed failures.
+- Recognize token-validated DOCMP unavailable response markers; retain retry and writeback behavior.
+- Suppress per-record APIM retry exhaustion notifications. Recovery reset and idle downstream monitoring remain outstanding. Build and integration not verified.
