@@ -382,7 +382,17 @@ public sealed class ClaimProcessor(
 
             var statusCode = (int)response.StatusCode;
             var hasApimError = TryParseApimError(responseJson, statusCode, out var apimError);
-            var isDocmpErrorEnvelope = hasApimError && apimError.IsDocmpErrorEnvelope;
+            var backendUnavailable = statusCode is 502 or 503 or 504
+                && response.Headers.TryGetValues("x-pulse-backend-status", out var backendStatus)
+                && backendStatus.Any(value => string.Equals(value.Trim(), "UNAVAILABLE", StringComparison.OrdinalIgnoreCase))
+                && ValidateApimResponseToken(response, batchId);
+            if (backendUnavailable)
+            {
+                await rtaNotificationClient.SendFailureAsync(null, "DOCMP", "DOCMP_UNAVAILABLE",
+                    $"{nameof(ClaimProcessor)}.ProcessBatchAsync", "DOCMP unavailable",
+                    new Dictionary<string, string>(), cancellationToken);
+            }
+            var isDocmpErrorEnvelope = !backendUnavailable && hasApimError && apimError.IsDocmpErrorEnvelope;
 
             // DOCMP JSON error envelopes are application failures and are written back to RTA.
             // Transport/non-business HTTP failures use one bounded Service Bus retry window.
