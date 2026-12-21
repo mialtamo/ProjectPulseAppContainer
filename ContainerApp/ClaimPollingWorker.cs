@@ -117,7 +117,7 @@ public sealed class ClaimPollingWorker(
 
         var outageDecision = outageTracker.Evaluate(apimHealth.IsHealthy);
 
-        if (outageDecision.OutageStarted)
+        if (!apimHealth.IsHealthy)
         {
             logger.LogWarning(
                 "APIM outage detected. Mode decision={Action}.",
