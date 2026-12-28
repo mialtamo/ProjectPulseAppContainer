@@ -11,7 +11,7 @@ namespace ProjectPulse.Processor.ContainerApp;
 
 public sealed class ClaimPollingWorker(
     IHealthGate healthGate,
-    IRtaNotificationClient rtaNotificationClient,
+    IntegrationOutageState integrationOutage,
     IAppApiClient appApiClient,
     IClaimProcessor claimProcessor,
     IPollBatchLedger pollBatchLedger,
@@ -104,6 +104,16 @@ public sealed class ClaimPollingWorker(
 
         var (rtaHealth, apimHealth) = await healthGate.CheckAsync(cancellationToken);
 
+        if (!apimHealth.IsHealthy)
+            await integrationOutage.ObserveFailureAsync(false, cancellationToken);
+
+        var integrationState = await integrationOutage.GetAsync(cancellationToken);
+        if (!integrationState.StorageAvailable)
+        {
+            logger.LogWarning("RTA polling suspended because shared outage coordination is unavailable.");
+            return;
+        }
+
         if (!rtaHealth.IsHealthy)
         {
             telemetry.TrackEvent("ClaimPollSkippedRtaUnhealthy", new Dictionary<string, string>
@@ -115,40 +125,12 @@ public sealed class ClaimPollingWorker(
             return;
         }
 
-        var outageDecision = outageTracker.Evaluate(apimHealth.IsHealthy);
-
-        if (outageDecision.OutageStarted)
-        {
-            logger.LogWarning(
-                "APIM outage detected. Mode decision={Action}.",
-                outageDecision.Action);
-
-            var impact = outageDecision.Action == ApimOutageAction.BufferToServiceBus
-                ? "RTA polling will continue, and records returned by RTA will be buffered to Service Bus for retry."
-                : "RTA polling is suspended, so no new records are being fetched until APIM health recovers.";
-            var notificationSent = await rtaNotificationClient.SendFailureAsync(
-                null,
-                "APIM",
-                "APIM_UNAVAILABLE",
-                $"{nameof(ClaimPollingWorker)}.{nameof(RunPollAsync)}",
-                $"Project Pulse detected that the APIM health check is failing. {impact}",
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["APIM_HEALTH_STATUS_CODE"] = apimHealth.StatusCode?.ToString() ?? "N/A",
-                    ["APIM_HEALTH_DETAIL"] = apimHealth.Detail ?? string.Empty,
-                    ["APIM_OUTAGE_MODE"] = claimProcessorOptions.Value.GetApimOutageMode().ToString(),
-                    ["APIM_POLL_STOP_SECONDS"] = claimProcessorOptions.Value.GetApimOutagePollStopSeconds().ToString()
-                },
-                cancellationToken);
-
-            telemetry.TrackEvent(notificationSent
-                ? "ApimOutageAdminNotificationSent"
-                : "ApimOutageAdminNotificationFailed");
-        }
+        var outageDecision = outageTracker.Evaluate(apimHealth.IsHealthy && !integrationState.Active,
+            integrationState.Active ? integrationState.StartedUtc : null);
 
         if (outageDecision.Recovered)
         {
-            logger.LogInformation("APIM recovered. Normal RTA polling and APIM delivery resumed");
+            logger.LogInformation("APIM/DOCMP recovered. Normal RTA polling and APIM delivery resumed");
             telemetry.TrackEvent("ApimRecovered");
         }
 
@@ -428,3 +410,4 @@ public sealed class ClaimPollingWorker(
 
     private sealed record DuplicateObservation(DateTimeOffset LastSeenUtc, string PollRunId);
 }
+

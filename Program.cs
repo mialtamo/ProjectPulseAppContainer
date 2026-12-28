@@ -87,6 +87,9 @@ builder.Services.AddSingleton<ProcessingConcurrencyGates>();
 builder.Services.AddSingleton<IClaimProcessor, ClaimProcessor>();
 builder.Services.AddSingleton<OutboundCircuitBreaker>();
 builder.Services.AddSingleton<ApimOutageTracker>();
+builder.Services.AddSingleton<IntegrationOutageState>();
+builder.Services.AddSingleton<DocmpRecoveryProbe>();
+builder.Services.AddSingleton<IntegrationRecoveryWorker>();
 builder.Services.AddSingleton<IClaimPollingTrigger, ClaimPollingTrigger>();
 
 builder.Services.AddSingleton<ClaimPollingWorker>();
@@ -979,3 +982,4 @@ static IResult? RequireProjectPulseAdmin(HttpContext context, bool redirectToLog
         return Results.Unauthorized();
     }
 }
+

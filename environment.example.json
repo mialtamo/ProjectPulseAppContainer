@@ -32,6 +32,12 @@
   "APIM_MOCK_SCENARIO": "",
   "APIM_OUTAGE_MODE": "BUFFER_THEN_STOP",
   "APIM_OUTAGE_POLL_STOP_SECONDS": "300",
+  "DOCMP_RECOVERY_PROBE_ENABLED": "true",
+  "DOCMP_RECOVERY_PROBE_SECONDS": "60",
+  "DOCMP_RECOVERY_PROBE_PAYLOAD": "",
+  "DOCMP_RECOVERY_EXPECTED_ERROR_CODE": "ACC-NOTF-001",
+  "DOCMP_RECOVERY_EXPECTED_STATUS": "404",
+  "RTA_NOTIFICATION_REPEAT_SECONDS": "3600",
   "CorrelationIdField": "CORRELATION_ID",
   "ApimFieldMapping": "",
   "JsonResponseCodeField": "RESPONSE_CODE",
@@ -55,3 +61,4 @@
   "ApimInitialRequestFieldMapping": "{\"patientIcn\":\"INITIAL_REQUEST_METADATA.PATIENT_ICN\",\"sponsorIcn\":\"INITIAL_REQUEST_METADATA.SPONSOR_ICN\",\"startDateOfService\":\"INITIAL_REQUEST_METADATA.START_DATE_OF_SERVICE\",\"endDateOfService\":\"INITIAL_REQUEST_METADATA.END_DATE_OF_SERVICE\",\"program\":\"INITIAL_REQUEST_METADATA.PROGRAM\",\"includeDetails\":\"INITIAL_REQUEST_METADATA.INCLUDE_ADJUSTMENT_DETAILS\"}",
   "ApimUpdateRequestFieldMapping": "{\"correlationId\":\"CORRELATION_ID\",\"requestId\":\"REQUEST_ID\",\"requestType\":\"REQUEST_TYPE\",\"patientIcn\":\"METADATA.PATIENT_ICN\",\"sponsorIcn\":\"METADATA.SPONSOR_ICN\",\"startDateOfService\":\"METADATA.START_DATE_OF_SERVICE\",\"endDateOfService\":\"METADATA.END_DATE_OF_SERVICE\",\"program\":\"METADATA.PROGRAM\",\"claimNumber\":\"METADATA.CLAIM_NUMBER\",\"RTA\":\"METADATA.RTA\",\"notes\":\"METADATA.NOTES\",\"adjustments.individual.delta\":\"METADATA.ADJ_IND_DEDUCTIBLE\",\"adjustments.family.delta\":\"METADATA.ADJ_FAM_DEDUCTIBLE\",\"adjustments.outOfPocket.delta\":\"METADATA.ADJ_OUT_OF_POCKET\"}"
 }
+

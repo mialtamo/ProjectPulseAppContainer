@@ -1,0 +1,28 @@
+name: Pulse recovery checks
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  recovery-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build ProjectPulse.Processor.csproj --configuration Release
+      - name: Start isolated Azure Table emulator
+        run: |
+          docker run --rm -d --name pulse-recovery-tables -p 127.0.0.1:10002:10002 mcr.microsoft.com/azure-storage/azurite:3.35.0 azurite-table --tableHost 0.0.0.0 --skipApiVersionCheck
+          for attempt in {1..30}; do
+            if curl --silent --output /dev/null http://127.0.0.1:10002/devstoreaccount1/Tables; then exit 0; fi
+            sleep 1
+          done
+          docker logs pulse-recovery-tables
+          exit 1
+      - name: Run recovery and shared-state checks
+        env:
+          PULSE_TEST_STORAGE: UseDevelopmentStorage=true
+        run: dotnet run --project tests/RecoveryChecks/RecoveryChecks.csproj --configuration Release

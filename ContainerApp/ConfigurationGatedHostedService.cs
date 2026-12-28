@@ -50,6 +50,10 @@ public sealed class ConfigurationGatedHostedService(
                 _ => throw new InvalidOperationException($"Unsupported Project Pulse role '{role}'.")
             };
 
+            var recoveryWorker = serviceProvider.GetRequiredService<IntegrationRecoveryWorker>();
+            await recoveryWorker.StartAsync(cancellationToken);
+            _startedWorkers.Add(recoveryWorker);
+
             await worker.StartAsync(cancellationToken);
             _startedWorkers.Add(worker);
 
@@ -86,3 +90,4 @@ public sealed class ConfigurationGatedHostedService(
         }
     }
 }
+
