@@ -6,7 +6,7 @@
 - Recognize authenticated APIM backend outage markers before DOCMP business-error handling. Gate real requests on shared state; preserve per-record final RTA writebacks and absolute deadlines.
 - Independently probe the read-only retrieval endpoint with an environment-configured synthetic payload. Require the expected JSON errorCode/status and APIM response token, not HTTP 200 alone. Resume automatically after verified recovery.
 - Preserve the RTA notification JSON contract, subject and source; use incident-level attributes. Allow hourly reminders only after further unsuccessful probes.
-- Add configuration examples and recovery regression checks. PR #81: GitHub Actions run 52368867050 passed the .NET Release build and JSON/polling-mode regression checks. Shared-storage coordination check and customer integration validation pending.
+- Add configuration examples and recovery regression checks. PR #81: GitHub Actions run 52369227946 passed the .NET Release build and all 28 recovery, polling-mode and shared Azure Table emulator checks. Live customer APIM/DOCMP/RTA and Service Bus integration verification remains pending.
 
 ## 2026-12-17 - Build 0.0.120
 
