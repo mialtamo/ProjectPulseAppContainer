@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.ApplicationInsights.AspNetCore" Version="2.23.0" />
     <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="10.0.0" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
@@ -15,3 +19,4 @@
     <PackageReference Include="Azure.Storage.Blobs" Version="12.25.1" />
   </ItemGroup>
 </Project>
+

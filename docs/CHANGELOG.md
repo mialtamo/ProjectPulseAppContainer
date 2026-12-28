@@ -1,5 +1,13 @@
 # Change log
 
+## 2026-12-28 - Build 0.0.121
+
+- Coordinate a durable APIM/DOCMP outage and one consolidated admin notification across both runtime roles and replicas.
+- Recognize authenticated APIM backend outage markers before DOCMP business-error handling. Gate real requests on shared state; preserve per-record final RTA writebacks and absolute deadlines.
+- Independently probe the read-only retrieval endpoint with an environment-configured synthetic payload. Require the expected JSON errorCode/status and APIM response token, not HTTP 200 alone. Resume automatically after verified recovery.
+- Preserve the RTA notification JSON contract, subject and source; use incident-level attributes. Allow hourly reminders only after further unsuccessful probes.
+- Add configuration examples and recovery regression checks. Local SDK unavailable; GitHub CI and customer integration validation pending.
+
 ## 2026-12-17 - Build 0.0.120
 
 - Send an RTA Create Notification for each normal terminal APIM retry exhaustion using the existing notification client, independently of the final failure-status writeback outcome.
@@ -71,9 +79,3 @@
 - Bumped the ACR image tag in `VERSION` to `0.0.86`. This tag is separate from the UI version label and Azure revision number. The deployment workflow targets both the RTA and Service Bus Container Apps; rollout completion should be confirmed by checking each app's latest ready revision.
 
 The ledger was merged in [PR #37](https://github.com/mialtamo/ProjectPulseAppContainer/pull/37). The build tag is an image identifier, not an assertion that Azure has finished making the resulting revision ready.
-
-## 0.0.121 (proposed)
-
-- Consolidate admin notifications across replicas using shared request-history table reservations; default repeat interval 3600 seconds on observed failures.
-- Recognize token-validated DOCMP unavailable response markers; retain retry and writeback behavior.
-- Suppress per-record APIM retry exhaustion notifications. Recovery reset and idle downstream monitoring remain outstanding. Build and integration not verified.

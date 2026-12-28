@@ -48,13 +48,13 @@ public sealed class HealthGate(
             Detail: $"API={appHealth.IsHealthy}; DB/App={dbHealth.IsHealthy}"));
     }
 
-    public Task<HealthResult> CheckApimAsync(CancellationToken cancellationToken) =>
-        ProbeHttpAsync(
-            "ApimAndBackend",
-            httpClientFactory.CreateClient("Apim"),
-            _options.ApimHealthPath,
-            _options.ApimScope,
-            cancellationToken);
+    public async Task<HealthResult> CheckApimAsync(CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.ApimRequestTimeoutSeconds, 1, 25)));
+        return await ProbeHttpAsync("ApimAndBackend", httpClientFactory.CreateClient("Apim"),
+            _options.ApimHealthPath, _options.ApimScope, timeout.Token);
+    }
 
     private async Task<HealthResult> ProbeRtaHealthAsync(
         string dependency,
@@ -204,3 +204,4 @@ public sealed class HealthGate(
         return result;
     }
 }
+

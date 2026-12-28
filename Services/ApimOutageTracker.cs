@@ -25,7 +25,7 @@ public sealed class ApimOutageTracker(IOptions<ClaimProcessorOptions> options)
     private bool _bufferFailureDetected;
     private bool _outageNotificationIssued;
 
-    public ApimOutageDecision Evaluate(bool apimHealthy)
+    public ApimOutageDecision Evaluate(bool apimHealthy, DateTimeOffset? sharedOutageStartedUtc = null)
     {
         lock (_sync)
         {
@@ -43,7 +43,11 @@ public sealed class ApimOutageTracker(IOptions<ClaimProcessorOptions> options)
                     Recovered: recovered);
             }
 
-            if (_unhealthySince is null)
+            if (sharedOutageStartedUtc is { } sharedStart)
+            {
+                _unhealthySince = sharedStart;
+            }
+            else if (_unhealthySince is null)
             {
                 _unhealthySince = DateTimeOffset.UtcNow;
             }
@@ -116,3 +120,4 @@ public sealed class ApimOutageTracker(IOptions<ClaimProcessorOptions> options)
         }
     }
 }
+

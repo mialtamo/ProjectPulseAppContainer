@@ -13,6 +13,9 @@ namespace ProjectPulse.Processor.Services;
 
 public interface IRtaNotificationClient
 {
+    Task<bool> SendIncidentAsync(string failureSource, string failureType, string locationIdentifier,
+        string emailBody, IReadOnlyDictionary<string, string> attributes, CancellationToken cancellationToken);
+
     Task<bool> SendFailureAsync(
         JsonElement? rtaItem,
         string failureSource,
@@ -27,6 +30,7 @@ public sealed class RtaNotificationClient(
     IHttpClientFactory httpClientFactory,
     IAuthHeaderProvider authHeaderProvider,
     IOptions<ClaimProcessorOptions> options,
+    IntegrationOutageState outage,
     ILogger<RtaNotificationClient> logger) : IRtaNotificationClient
 {
     private const string Subject = "Error occurred within RTA DocMP Integration Application";
@@ -39,6 +43,11 @@ public sealed class RtaNotificationClient(
     private readonly SemaphoreSlim _notificationGate = new(1, 1);
     private DateTimeOffset _nextNotificationUtc = DateTimeOffset.MinValue;
 
+    // IntegrationRecoveryWorker already holds the persisted incident notification reservation.
+    public Task<bool> SendIncidentAsync(string failureSource, string failureType, string locationIdentifier,
+        string emailBody, IReadOnlyDictionary<string, string> attributes, CancellationToken cancellationToken) =>
+        SendCoreAsync(null, failureSource, failureType, locationIdentifier, emailBody, attributes, cancellationToken);
+
     public async Task<bool> SendFailureAsync(
         JsonElement? rtaItem,
         string failureSource,
@@ -48,9 +57,12 @@ public sealed class RtaNotificationClient(
         IReadOnlyDictionary<string, string> attributes,
         CancellationToken cancellationToken)
     {
-        // Terminal record failures remain in request history and RTA writeback, not admin email.
-        if (failureType == "APIM_RETRY_WINDOW_EXHAUSTED")
-            return false;
+        // An active incident has its own notification reservation shared across both roles.
+        // Keep record-specific failures in history and RTA writeback; do not send duplicate incident emails.
+        var incident = await outage.GetAsync(cancellationToken);
+        if (!incident.StorageAvailable || incident.Active) return false;
+        // A missed APIM deadline is already logged and belongs to the integration outage, not a new incident.
+        if (failureType == "APIM_RETRY_DEADLINE_MISSED") return false;
 
         await _notificationGate.WaitAsync(cancellationToken);
         try
@@ -71,14 +83,16 @@ public sealed class RtaNotificationClient(
             var now = DateTimeOffset.UtcNow;
             var repeat = int.TryParse(Environment.GetEnvironmentVariable("RTA_NOTIFICATION_REPEAT_SECONDS"), out var seconds)
                 ? Math.Clamp(seconds, 60, 86400) : 3600;
-            var existing = await table.GetEntityIfExistsAsync<TableEntity>("!notifications", "integration", cancellationToken: cancellationToken);
+            var rowKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(
+                (_options.ServiceBusFullyQualifiedNamespace.Trim() + "/" + _options.ServiceBusQueueName.Trim()).ToLowerInvariant())));
+            var existing = await table.GetEntityIfExistsAsync<TableEntity>("!notifications", rowKey, cancellationToken: cancellationToken);
             if (existing.HasValue && existing.Value.GetDateTimeOffset("NextUtc") is DateTimeOffset next && next > now)
             {
                 _nextNotificationUtc = next;
                 return false;
             }
 
-            var reservation = new TableEntity("!notifications", "integration")
+            var reservation = new TableEntity("!notifications", rowKey)
             {
                 ["NextUtc"] = now.AddSeconds(repeat),
                 ["Owner"] = Guid.NewGuid().ToString("N")
@@ -96,16 +110,24 @@ public sealed class RtaNotificationClient(
             }
 
             _nextNotificationUtc = now.AddSeconds(repeat);
+            // Keep the original RTA JSON structure and failure diagnostics but omit record identifiers
+            // from a notification that represents an entire integration rather than a single claim.
+            var consolidatedAttributes = attributes.Where(a => a.Key is not ("CORRELATION_ID" or "REQUEST_ID" or "REQUEST_QUEUE_ID" or "RETRY_ATTEMPT" or "RETRY_UNTIL_UTC"))
+                .ToDictionary(a => a.Key, a => a.Value);
             var sent = await SendCoreAsync(null, failureSource, failureType, locationIdentifier,
                 "Project Pulse has detected a critical integration failure that is preventing normal request processing. Please investigate the Project Pulse application logs for additional details.",
-                new Dictionary<string, string>(), cancellationToken);
+                consolidatedAttributes, cancellationToken);
             if (!sent)
             {
-                // Release only our own reservation, never another replica's.
-                var current = await table.GetEntityIfExistsAsync<TableEntity>("!notifications", "integration", cancellationToken: cancellationToken);
+                // Retry after a short cooldown rather than flooding a failing notification endpoint.
+                var current = await table.GetEntityIfExistsAsync<TableEntity>("!notifications", rowKey, cancellationToken: cancellationToken);
                 if (current.HasValue && current.Value.GetString("Owner") == reservation.GetString("Owner"))
-                    await table.DeleteEntityAsync(current.Value.PartitionKey, current.Value.RowKey, current.Value.ETag, cancellationToken);
-                _nextNotificationUtc = DateTimeOffset.MinValue;
+                {
+                    var retryAt = DateTimeOffset.UtcNow.AddSeconds(60);
+                    current.Value["NextUtc"] = retryAt;
+                    await table.UpdateEntityAsync(current.Value, current.Value.ETag, TableUpdateMode.Replace, cancellationToken);
+                    _nextNotificationUtc = retryAt;
+                }
             }
             return sent;
         }
@@ -288,3 +310,4 @@ public sealed class RtaNotificationClient(
         [property: JsonPropertyName("NAME")] string Name,
         [property: JsonPropertyName("VALUE")] string Value);
 }
+

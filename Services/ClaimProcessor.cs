@@ -23,6 +23,7 @@ public sealed class ClaimProcessor(
     OutboundCircuitBreaker circuitBreaker,
     ProcessingConcurrencyGates concurrencyGates,
     ApimOutageTracker outageTracker,
+    IntegrationOutageState integrationOutage,
     IOptions<ClaimProcessorOptions> options,
     TelemetryClient telemetry,
     ILogger<ClaimProcessor> logger) : IClaimProcessor
@@ -212,16 +213,18 @@ public sealed class ClaimProcessor(
             return finalResult;
         }
 
-        if (!circuitBreaker.CanAttempt())
+        async Task<IReadOnlyList<ClaimProcessingResult>> BufferUnavailableAsync(string reason)
         {
+            if (retryEnvelope is not null && DateTimeOffset.UtcNow >= GetApimRetryFinalizationAtUtc(retryEnvelope))
+                return await FinalizeApimRetryAsync(claims[0], retryEnvelope, batchId, correlationIds[0], cancellationToken, rtaWritebackGate);
             try
             {
-                await QueueAllAsync(claims, transformedClaims, "OutboundCircuitOpen", cancellationToken, retryContext: retryEnvelope, pollRunId: pollRunId, pollRecordOrdinal: pollRecordOrdinal);
+                await QueueAllAsync(claims, transformedClaims, reason, cancellationToken, retryContext: retryEnvelope, pollRunId: pollRunId, pollRecordOrdinal: pollRecordOrdinal);
             }
             catch (Exception ex)
             {
                 outageTracker.RecordBufferFailure();
-                await NotifyServiceBusFailureAsync(claims, "OutboundCircuitOpen", ex, cancellationToken);
+                await NotifyServiceBusFailureAsync(claims, reason, ex, cancellationToken);
                 throw;
             }
 
@@ -231,14 +234,20 @@ public sealed class ClaimProcessor(
                     correlationIds,
                     rtaRequestIds,
                     rtaResponsePayloads,
-                    "OutboundCircuitOpen",
+                    reason,
                     DateTimeOffset.UtcNow,
                     cancellationToken),
                 "circuit-open service bus buffer");
 
-            CompleteTelemetry(operation.Telemetry, false, "CircuitOpen", stopwatch.ElapsedMilliseconds);
-            return BuildResults(correlationIds, ClaimProcessingDisposition.QueuedForRetry, "OutboundCircuitOpen");
+            CompleteTelemetry(operation.Telemetry, false, reason, stopwatch.ElapsedMilliseconds);
+            return BuildResults(correlationIds, ClaimProcessingDisposition.QueuedForRetry, reason);
         }
+
+        var integrationState = await integrationOutage.GetAsync(cancellationToken);
+        if (!integrationState.StorageAvailable || integrationState.Active)
+            return await BufferUnavailableAsync(integrationState.RequiresDocmpProbe ? "DocmpUnavailable" : "IntegrationUnavailable");
+        if (!circuitBreaker.CanAttempt())
+            return await BufferUnavailableAsync("OutboundCircuitOpen");
 
         if (transformedClaims.Count != 1)
         {
@@ -313,6 +322,14 @@ public sealed class ClaimProcessor(
         {
             await apimRequestGate.WaitAsync(cancellationToken);
             apimRequestGateHeld = true;
+            integrationState = await integrationOutage.GetAsync(cancellationToken);
+            if (!integrationState.StorageAvailable || integrationState.Active ||
+                (retryEnvelope is not null && DateTimeOffset.UtcNow >= GetApimRetryFinalizationAtUtc(retryEnvelope)))
+            {
+                apimRequestGate.Release();
+                apimRequestGateHeld = false;
+                return await BufferUnavailableAsync(integrationState.RequiresDocmpProbe ? "DocmpUnavailable" : "IntegrationUnavailable");
+            }
             if (_options.IsApimAuthenticationEnabled())
             {
                 try
@@ -347,6 +364,15 @@ public sealed class ClaimProcessor(
                     cancellationToken),
                 "APIM bearer-token attachment");
 
+            integrationState = await integrationOutage.GetAsync(cancellationToken);
+            if (!integrationState.StorageAvailable || integrationState.Active ||
+                (retryEnvelope is not null && DateTimeOffset.UtcNow >= GetApimRetryFinalizationAtUtc(retryEnvelope)))
+            {
+                apimRequestGate.Release();
+                apimRequestGateHeld = false;
+                return await BufferUnavailableAsync(integrationState.RequiresDocmpProbe ? "DocmpUnavailable" : "IntegrationUnavailable");
+            }
+
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(_options.ApimRequestTimeoutSeconds));
 
@@ -354,6 +380,20 @@ public sealed class ClaimProcessor(
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeoutCts.Token);
             var responseJson = await response.Content.ReadAsStringAsync(timeoutCts.Token);
             apimRoundTripStopwatch.Stop();
+            var statusCode = (int)response.StatusCode;
+            var hasApimError = TryParseApimError(responseJson, statusCode, out var apimError);
+            // APIM's explicit outage marker is not a claim-level DOCMP business error.
+            // Even an untrusted marker must not be written back as an authoritative business response.
+            var outageMarker = DocmpRecoveryProbe.HasUnavailableMarker(response) ||
+                (hasApimError && string.Equals(apimError.Code, "DOCMP_UNAVAILABLE", StringComparison.OrdinalIgnoreCase));
+            var backendUnavailable = outageMarker && ValidateApimResponseToken(response, batchId);
+            if (backendUnavailable)
+                await integrationOutage.ObserveFailureAsync(true, cancellationToken);
+
+            var isDocmpErrorEnvelope = !outageMarker && hasApimError && apimError.IsDocmpErrorEnvelope;
+
+            if (!backendUnavailable && statusCode is (502 or 503 or 504) && !isDocmpErrorEnvelope)
+                await integrationOutage.ObserveFailureAsync(false, cancellationToken);
             apimRequestGate.Release();
             apimRequestGateHeld = false;
             var apimResponseReceivedAtUtc = DateTimeOffset.UtcNow;
@@ -380,27 +420,13 @@ public sealed class ClaimProcessor(
                     cancellationToken),
                 "APIM bearer-token validation confirmation");
 
-            var statusCode = (int)response.StatusCode;
-            var hasApimError = TryParseApimError(responseJson, statusCode, out var apimError);
-            var backendUnavailable = statusCode is 502 or 503 or 504
-                && response.Headers.TryGetValues("x-pulse-backend-status", out var backendStatus)
-                && backendStatus.Any(value => string.Equals(value.Trim(), "UNAVAILABLE", StringComparison.OrdinalIgnoreCase))
-                && ValidateApimResponseToken(response, batchId);
-            if (backendUnavailable)
-            {
-                await rtaNotificationClient.SendFailureAsync(null, "DOCMP", "DOCMP_UNAVAILABLE",
-                    $"{nameof(ClaimProcessor)}.ProcessBatchAsync", "DOCMP unavailable",
-                    new Dictionary<string, string>(), cancellationToken);
-            }
-            var isDocmpErrorEnvelope = !backendUnavailable && hasApimError && apimError.IsDocmpErrorEnvelope;
-
             // DOCMP JSON error envelopes are application failures and are written back to RTA.
             // Transport/non-business HTTP failures use one bounded Service Bus retry window.
-            if (statusCode != 200 && !isDocmpErrorEnvelope)
+            if (outageMarker || (statusCode != 200 && !isDocmpErrorEnvelope))
             {
                 circuitBreaker.RecordFailure();
                 outageTracker.RecordApimFailure();
-                var reason = $"Http{statusCode}";
+                var reason = backendUnavailable ? "DocmpUnavailable" : outageMarker ? "UntrustedDocmpOutageMarker" : $"Http{statusCode}";
                 var responseHeaders = SerializeApimResponseHeaders(response);
                 var retryUntilUtc = retryEnvelope?.RetryUntilUtc
                     ?? (retryEnvelope?.QueuedAtUtc ?? DateTimeOffset.UtcNow)
@@ -850,6 +876,7 @@ public sealed class ClaimProcessor(
         {
             circuitBreaker.RecordFailure();
             outageTracker.RecordApimFailure();
+            await integrationOutage.ObserveFailureAsync(false, cancellationToken);
 
             try
             {
@@ -885,6 +912,7 @@ public sealed class ClaimProcessor(
         {
             circuitBreaker.RecordFailure();
             outageTracker.RecordApimFailure();
+            await integrationOutage.ObserveFailureAsync(false, cancellationToken);
             var statusCode = ex.StatusCode.HasValue ? (int)ex.StatusCode.Value : (int?)null;
 
             try
@@ -1104,45 +1132,8 @@ public sealed class ClaimProcessor(
             statusCode,
             envelope.RetryAttempt);
 
-        // A successful failure-status PUT does not notify operators of the APIM outage.
-        // Attempt the existing notification API once per terminal processing invocation,
-        // independently of writeback success or whether writeback is enabled.
-        var retryUntilUtc = envelope.RetryUntilUtc
-            ?? envelope.QueuedAtUtc.AddMinutes(_options.ServiceBusMessageTtlMinutes);
-        var notificationSent = false;
-        try
-        {
-            notificationSent = await rtaNotificationClient.SendFailureAsync(
-                claim,
-                "APIM",
-                "APIM_RETRY_WINDOW_EXHAUSTED",
-                $"{nameof(ClaimProcessor)}.{nameof(FinalizeApimRetryAsync)}",
-                $"Project Pulse exhausted the {_options.ServiceBusMessageTtlMinutes}-minute APIM retry window. The record could not be processed by DOCMP. Last APIM status: {envelope.LastHttpStatusCode?.ToString() ?? "Unavailable"}.",
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["RETRY_ATTEMPT"] = envelope.RetryAttempt.ToString(),
-                    ["RETRY_UNTIL_UTC"] = retryUntilUtc.ToString("O"),
-                    ["LAST_APIM_HTTP_STATUS"] = envelope.LastHttpStatusCode?.ToString() ?? "N/A"
-                },
-                cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "APIM retry exhaustion notification failed for claim {UniqueId}.", envelope.UniqueId);
-            telemetry.TrackException(ex);
-        }
-
-        if (!notificationSent)
-        {
-            logger.LogError(
-                "APIM retry exhaustion notification was not confirmed for claim {UniqueId}. Continuing final RTA status writeback.",
-                envelope.UniqueId);
-        }
-
+        // The durable integration incident produces the admin notification independently of
+        // final status writebacks. Individual terminal records must not send more alerts.
         var succeeded = !_options.RtaStatusWritebackEnabled;
         var finalReason = "ApimRetryWindowExhausted";
         if (_options.RtaStatusWritebackEnabled)
@@ -1208,12 +1199,21 @@ public sealed class ClaimProcessor(
                 responseTimeMs),
             "exhausted APIM retry window");
 
+        var incident = await integrationOutage.GetAsync(cancellationToken);
+        if (incident.StorageAvailable && !incident.Active && incident.LastRecoveredUtc < envelope.QueuedAtUtc)
+        {
+            await rtaNotificationClient.SendFailureAsync(null, "APIM", "APIM_RETRY_WINDOW_EXHAUSTED",
+                $"{nameof(ClaimProcessor)}.{nameof(FinalizeApimRetryAsync)}",
+                "Project Pulse exhausted the APIM retry window.",
+                new Dictionary<string, string> { ["LAST_APIM_HTTP_STATUS"] = statusCode.ToString() },
+                cancellationToken);
+        }
+
         telemetry.TrackEvent("ApimRetryWindowExhausted", new Dictionary<string, string>
         {
             ["uniqueId"] = envelope.UniqueId,
             ["lastHttpStatus"] = statusCode.ToString(),
-            ["retryAttempt"] = envelope.RetryAttempt.ToString(),
-            ["notificationSent"] = notificationSent.ToString()
+            ["retryAttempt"] = envelope.RetryAttempt.ToString()
         });
 
         return BuildResults(
@@ -1275,10 +1275,7 @@ public sealed class ClaimProcessor(
             return false;
         }
 
-        var expectedBytes = Encoding.UTF8.GetBytes(_options.ApimResponseToken);
-        var actualBytes = Encoding.UTF8.GetBytes(actual);
-        var valid = expectedBytes.Length == actualBytes.Length &&
-            CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
+        var valid = DocmpRecoveryProbe.HasValidResponseToken(response, _options);
 
         if (!valid)
         {
@@ -2270,4 +2267,5 @@ public sealed class ClaimProcessor(
         request.Duration = TimeSpan.FromMilliseconds(elapsedMilliseconds);
     }
 }
+
 
