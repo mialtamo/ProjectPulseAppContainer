@@ -91,6 +91,7 @@ builder.Services.AddSingleton<OutboundCircuitBreaker>();
 builder.Services.AddSingleton<ApimOutageTracker>();
 builder.Services.AddSingleton<IntegrationOutageState>();
 builder.Services.AddSingleton<DocmpRecoveryProbe>();
+builder.Services.AddSingleton<DocmpProbeHistoryStore>();
 builder.Services.AddSingleton<IntegrationRecoveryWorker>();
 builder.Services.AddSingleton<IClaimPollingTrigger, ClaimPollingTrigger>();
 
@@ -780,6 +781,39 @@ app.MapPost("/requests/servicebus-test", async (
             error = ex.GetType().Name,
             message = ex.Message
         }, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
+// Synthetic probe diagnostics are admin-only and are never treated as claim history.
+app.MapGet("/requests/docmp-probes", async (HttpContext context, DocmpProbeHistoryStore history, CancellationToken cancellationToken) =>
+{
+    var authorization = RequireProjectPulseAdmin(context, redirectToLogin: false);
+    if (authorization is not null) return authorization;
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Json(await history.ListAsync(cancellationToken), historyJsonOptions);
+    }
+    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
+app.MapGet("/requests/docmp-probes/{id}", async (HttpContext context, string id, DocmpProbeHistoryStore history, CancellationToken cancellationToken) =>
+{
+    var authorization = RequireProjectPulseAdmin(context, redirectToLogin: false);
+    if (authorization is not null) return authorization;
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        var item = await history.GetAsync(id, cancellationToken);
+        LogAdminAudit(adminAuditLogger, context, "ReadDocmpSyntheticProbe", item is null ? "NotFound" : "Found");
+        return item is null ? Results.NotFound() : Results.Json(item, historyJsonOptions);
+    }
+    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 });
 

@@ -77,6 +77,15 @@ Check(tracker.Evaluate(false).Action == ApimOutageAction.StopPolling, "immediate
 Environment.SetEnvironmentVariable("APIM_OUTAGE_MODE", "BUFFER_CONTINUOUSLY");
 Check(tracker.Evaluate(false, DateTimeOffset.UtcNow.AddHours(-1)).Action == ApimOutageAction.BufferToServiceBus, "continuous buffering mode");
 
+var cappedBody = DocmpProbeBody.Capture(new string('x', DocmpProbeBody.MaxChars + 1), Array.Empty<string>());
+Check(cappedBody.Truncated && cappedBody.Text?.Length == DocmpProbeBody.MaxChars, "probe body capture is bounded and identifies truncation");
+var redactedBody = DocmpProbeBody.Capture("echo test-token and fake-token", new[] { "test-token", "fake-token" });
+Check(redactedBody.Redacted && redactedBody.Text == "echo [REDACTED] and [REDACTED]", "probe bodies redact echoed credential values");
+var probePage = ProjectPulse.Processor.Web.UiPages.RequestHistoryPageFor("admin", false, "test", "test", "RTA");
+Check(probePage.Contains("DOCMP health probes | Synthetic recovery validation") && probePage.Contains("#ffad66") &&
+    probePage.Contains("/requests/docmp-probes/") && probePage.Contains("Sent synthetic request") &&
+    probePage.Contains("Received response"), "requests page provides isolated orange DOCMP history and expandable sent/received bodies");
+
 // Optional integration check against a local Azurite table endpoint. Two independent
 // coordinators represent Pulse and Pulse-SB, sharing the same storage and queue.
 var testStorage = Environment.GetEnvironmentVariable("PULSE_TEST_STORAGE");
@@ -163,7 +172,8 @@ if (!string.IsNullOrWhiteSpace(testStorage))
     var synthetic = new DocmpRecoveryProbe(factory, auth, workerOptions, probeLogger);
     var noNotifications = new RtaNotificationClient(factory, auth, workerOptions, workerState,
         Microsoft.Extensions.Logging.Abstractions.NullLogger<RtaNotificationClient>.Instance);
-    using var worker = new IntegrationRecoveryWorker(workerState, new HealthyGatewayTest(), synthetic, noNotifications,
+    var probeHistory = new DocmpProbeHistoryStore(workerOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<DocmpProbeHistoryStore>.Instance);
+    using var worker = new IntegrationRecoveryWorker(workerState, new HealthyGatewayTest(), synthetic, probeHistory, noNotifications,
         new OutboundCircuitBreaker(workerOptions), workerLogger);
     using var workerTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     var workerCt = workerTimeout.Token;
@@ -187,6 +197,41 @@ if (!string.IsNullOrWhiteSpace(testStorage))
             "real recovery worker commits verified transition to shared storage");
         Check(!probeLogger.Messages.Any(l => l.Contains("synthetic-test-only") || l.Contains("test-token") || l.Contains("fake-token")),
             "probe diagnostics omit synthetic payload and token values");
+        // A fresh store (the other role) reads the same probe diagnostics and exact bodies.
+        var reader = new DocmpProbeHistoryStore(workerOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<DocmpProbeHistoryStore>.Instance);
+        var history = await reader.ListAsync(workerCt);
+        Check(history.Count == 2 && history[0].Attempt.Healthy && !history[1].Attempt.Healthy &&
+            history[1].Attempt.TransportStatus == 200 && history[1].Attempt.Result?.JsonStatus == 400 &&
+            history[0].Attempt.Result?.JsonStatus == 404 && history[0].SharedStateUpdated,
+            "shared synthetic history records both HTTP 200 outcomes, newest first, with actual JSON status and recovery verdict");
+        Check(!JsonSerializer.Serialize(history).Contains("synthetic-test-only"),
+            "probe list contains only metadata, not request or response bodies");
+        var failureDetail = await reader.GetAsync(history[1].Id, workerCt);
+        var successDetail = await reader.GetAsync(history[0].Id, workerCt);
+        Check(failureDetail?.RequestBody == """{"patientIcn":"synthetic-test-only"}""" &&
+            failureDetail.ResponseBody == """{"errorCode":"ACC-NOTF-001","status":400}""" &&
+            successDetail?.ResponseBody == """{"errorCode":"ACC-NOTF-001","status":404}""",
+            "admin probe detail preserves exact synthetic payload and both response bodies across roles");
+        Check(!JsonSerializer.Serialize(successDetail).Contains("test-token"),
+            "response credential value is not stored in probe details");
+        Check(await reader.GetAsync("invalid-id", workerCt) is null, "invalid probe ID is not read from storage");
+        using var failedClient = new HttpClient(new ProbeNoResponseHandler()) { BaseAddress = new Uri("https://apim.example.invalid/") };
+        var failedProbe = new DocmpRecoveryProbe(new NotificationTestHttpFactory(failedClient), auth, workerOptions, probeLogger);
+        var failedCapture = await failedProbe.CheckAsync(workerCt);
+        Check(failedCapture.Attempt.PostAttempted && failedCapture.Attempt.TransportStatus is null &&
+            failedCapture.RequestBody == """{"patientIcn":"synthetic-test-only"}""" && failedCapture.ResponseBody is null &&
+            failedCapture.Attempt.Reason == "ProbeRequestFailed", "probe retains attempted request with no response following network failure");
+        await probeHistory.RecordAsync(history[0].IncidentId, failedCapture, false, workerCt);
+        var failedRecord = (await reader.ListAsync(workerCt))[0];
+        var noResponse = await reader.GetAsync(failedRecord.Id, workerCt);
+        Check(noResponse?.RequestBody == failedCapture.RequestBody && noResponse.ResponseBody is null,
+            "history preserves attempted request and missing response without inventing a body");
+        var deferred = DocmpRecoveryProbe.GatewayUnavailable(503);
+        Check(!deferred.Attempt.PostAttempted && deferred.Attempt.GatewayStatus == 503 &&
+            deferred.RequestBody is null && deferred.ResponseBody is null, "unhealthy APIM gateway is distinguished from an actual DOCMP POST");
+        var otherQueueHistory = new DocmpProbeHistoryStore(sharedOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<DocmpProbeHistoryStore>.Instance);
+        Check((await otherQueueHistory.ListAsync(workerCt)).Count == 0 &&
+            await otherQueueHistory.GetAsync(history[0].Id, workerCt) is null, "probe history is isolated by queue");
         Check(tracker.Evaluate(true).Action == ApimOutageAction.SendToApim,
             "shared recovery permits normal polling when gateway and RTA are healthy");
     }
@@ -303,6 +348,12 @@ sealed class NotificationTestLogger : ILogger<RtaNotificationClient>
         Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
 }
 
+
+sealed class ProbeNoResponseHandler : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromException<HttpResponseMessage>(new HttpRequestException("Simulated transport failure"));
+}
 
 sealed class RecoverySequenceHandler : HttpMessageHandler
 {

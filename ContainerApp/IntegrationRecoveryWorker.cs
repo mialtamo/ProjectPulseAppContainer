@@ -8,6 +8,7 @@ public sealed class IntegrationRecoveryWorker(
     IntegrationOutageState outage,
     IHealthGate healthGate,
     DocmpRecoveryProbe probe,
+    DocmpProbeHistoryStore probeHistory,
     IRtaNotificationClient notifications,
     OutboundCircuitBreaker circuitBreaker,
     ILogger<IntegrationRecoveryWorker> logger) : BackgroundService
@@ -53,6 +54,7 @@ public sealed class IntegrationRecoveryWorker(
                     if (work is not null)
                     {
                         var success = false;
+                        DocmpProbeCapture? capture = null;
                         try
                         {
                             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -63,11 +65,19 @@ public sealed class IntegrationRecoveryWorker(
                                     work.Incident.IncidentId, work.Incident.RequiresDocmpProbe);
                                 var gateway = await healthGate.CheckApimAsync(timeout.Token);
                                 if (!gateway.IsHealthy)
+                                {
                                     logger.LogWarning("Integration recovery probe deferred: APIM gateway health is unhealthy. Incident={IncidentId} HttpStatus={StatusCode}",
                                         work.Incident.IncidentId, gateway.StatusCode);
+                                    if (probeConfiguration.Ready)
+                                        capture = DocmpRecoveryProbe.GatewayUnavailable(gateway.StatusCode);
+                                }
+                                else if (!work.Incident.RequiresDocmpProbe && gatewayOnlyFallback)
+                                    success = true;
                                 else
-                                    success = (!work.Incident.RequiresDocmpProbe && gatewayOnlyFallback) ||
-                                        await probe.CheckAsync(timeout.Token);
+                                {
+                                    capture = await probe.CheckAsync(timeout.Token);
+                                    success = capture.Attempt.Healthy;
+                                }
                             }
                             else
                             {
@@ -90,6 +100,8 @@ public sealed class IntegrationRecoveryWorker(
                         if (!work.IsProbe && !success)
                             logger.LogWarning("RTA admin notification not accepted. Incident={IncidentId}. Delivery will retry while the incident remains active.", work.Incident.IncidentId);
                         var applied = await outage.CompleteWorkAsync(work, success, stoppingToken);
+                        if (capture is not null)
+                            await probeHistory.RecordAsync(work.Incident.IncidentId, capture, applied, stoppingToken);
                         if (work.IsProbe)
                             logger.Log(success && applied ? LogLevel.Information : LogLevel.Warning,
                                 "Integration recovery probe finished. Incident={IncidentId} Healthy={Healthy} SharedStateUpdated={StateUpdated}",

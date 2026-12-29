@@ -66,7 +66,7 @@ public sealed class DocmpRecoveryProbe(
     }
 
     // Report only bounded error-code identifiers, never values from the response message/errors array,
-    // patient IDs from payload fields, token values or the raw response body.
+    // patient IDs from payload fields, token values or the raw response body in ordinary logs.
     private static string? SafeCode(string? code) =>
         code is { Length: > 0 and <= 80 } &&
         code.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') ? code : null;
@@ -118,14 +118,36 @@ public sealed class DocmpRecoveryProbe(
         ClaimProcessorOptions settings, string expectedCode, int expectedStatus) =>
         EvaluateResponse(response, body, settings, expectedCode, expectedStatus).Healthy;
 
-    public async Task<bool> CheckAsync(CancellationToken cancellationToken)
+    public static DocmpProbeCapture GatewayUnavailable(int? gatewayStatus)
     {
         var configuration = InspectConfiguration();
+        var now = DateTimeOffset.UtcNow;
+        return new(new(Guid.NewGuid().ToString(), now, now, null, false, configuration.ExpectedErrorCode,
+            configuration.ExpectedStatus, null, "GatewayUnhealthy", null, null, false, false, false, false, gatewayStatus), null, null);
+    }
+
+    public async Task<DocmpProbeCapture> CheckAsync(CancellationToken cancellationToken)
+    {
+        var configuration = InspectConfiguration();
+        var started = DateTimeOffset.UtcNow;
+        var correlationId = Guid.NewGuid().ToString();
+        string? endpoint = null;
+        bool postAttempted = false;
+        int? httpStatus = null;
+        var sent = new DocmpProbeBody(null, false, false);
+        var received = new DocmpProbeBody(null, false, false);
+
+        DocmpProbeCapture Capture(string reason, DocmpProbeResult? result = null, string? errorType = null) =>
+            new(new DocmpProbeAttempt(correlationId, started, DateTimeOffset.UtcNow, endpoint, postAttempted,
+                configuration.ExpectedErrorCode, configuration.ExpectedStatus, result, reason, httpStatus,
+                errorType, sent.Truncated, received.Truncated, sent.Redacted, received.Redacted),
+                sent.Text, received.Text);
+
         if (!configuration.Ready)
         {
             logger.LogWarning("DOCMP recovery probe not sent. Reason={Reason} Enabled={Enabled} PayloadPresent={PayloadPresent}. Confirmed DOCMP outage remains latched.",
                 configuration.Reason, configuration.Enabled, configuration.PayloadPresent);
-            return false;
+            return Capture(configuration.Reason);
         }
 
         var payload = Environment.GetEnvironmentVariable("DOCMP_RECOVERY_PROBE_PAYLOAD")!;
@@ -139,28 +161,39 @@ public sealed class DocmpRecoveryProbe(
             {
                 Content = new StringContent(payload, Encoding.UTF8, "application/json")
             };
-            request.Headers.TryAddWithoutValidation("X-Correlation-ID", Guid.NewGuid().ToString());
+            endpoint = request.RequestUri!.GetLeftPart(UriPartial.Path);
+            request.Headers.TryAddWithoutValidation("X-Correlation-ID", correlationId);
             request.Headers.TryAddWithoutValidation("Idempotency-Key", Guid.NewGuid().ToString("N"));
-            logger.LogInformation("DOCMP synthetic recovery probe preparing POST. Endpoint={Endpoint} ExpectedErrorCode={ExpectedErrorCode} ExpectedJsonStatus={ExpectedStatus} AuthEnabled={AuthEnabled}",
-                request.RequestUri!.GetLeftPart(UriPartial.Path), configuration.ExpectedErrorCode, configuration.ExpectedStatus, settings.IsApimAuthenticationEnabled());
+            logger.LogInformation("DOCMP synthetic recovery probe preparing POST. Endpoint={Endpoint} CorrelationId={CorrelationId} ExpectedErrorCode={ExpectedErrorCode} ExpectedJsonStatus={ExpectedStatus} AuthEnabled={AuthEnabled}",
+                endpoint, correlationId, configuration.ExpectedErrorCode, configuration.ExpectedStatus, settings.IsApimAuthenticationEnabled());
             if (settings.IsApimAuthenticationEnabled())
                 await authHeaderProvider.ApplyBearerTokenAsync(request, settings.ApimScope, timeout.Token);
             logger.LogInformation("DOCMP synthetic recovery probe sending POST. BearerAttached={BearerAttached}",
                 request.Headers.Authorization is not null);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+
+            var secrets = new List<string?> { settings.ApimResponseToken, request.Headers.Authorization?.Parameter, settings.XApiKey };
+            sent = DocmpProbeBody.Capture(payload, secrets);
+            postAttempted = true;
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            httpStatus = (int)response.StatusCode;
+            if (!string.IsNullOrWhiteSpace(settings.ApimResponseHeaderName) &&
+                response.Headers.TryGetValues(settings.ApimResponseHeaderName, out var responseTokens))
+                secrets.AddRange(responseTokens);
             var body = await response.Content.ReadAsStringAsync(timeout.Token);
+            received = DocmpProbeBody.Capture(body, secrets);
             var result = EvaluateResponse(response, body, settings, configuration.ExpectedErrorCode, configuration.ExpectedStatus);
             logger.Log(result.Healthy ? LogLevel.Information : LogLevel.Warning,
-                "DOCMP synthetic recovery probe completed. Healthy={Healthy} Reason={Reason} TransportStatus={TransportStatus} JsonErrorCode={JsonErrorCode} JsonStatus={JsonStatus} ResponseTokenPresent={TokenPresent} ResponseTokenValid={TokenValid} BackendUnavailableMarker={UnavailableMarker}",
-                result.Healthy, result.Reason, result.TransportStatus, result.ErrorCode ?? "(missing or unrecognized)",
+                "DOCMP synthetic recovery probe completed. CorrelationId={CorrelationId} Healthy={Healthy} Reason={Reason} TransportStatus={TransportStatus} JsonErrorCode={JsonErrorCode} JsonStatus={JsonStatus} ResponseTokenPresent={TokenPresent} ResponseTokenValid={TokenValid} BackendUnavailableMarker={UnavailableMarker}",
+                correlationId, result.Healthy, result.Reason, result.TransportStatus, result.ErrorCode ?? "(missing or unrecognized)",
                 result.JsonStatus, result.ResponseTokenPresent, result.ResponseTokenValid, result.UnavailableMarker);
-            return result.Healthy;
+            return Capture(result.Reason, result);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            // Do not include the synthetic payload, response body or exception message in telemetry.
-            logger.LogWarning("DOCMP synthetic recovery probe failed. ErrorType={ErrorType}", ex.GetType().Name);
-            return false;
+            // Never include body or exception message in console/telemetry.
+            logger.LogWarning("DOCMP synthetic recovery probe failed. CorrelationId={CorrelationId} PostAttempted={PostAttempted} TransportStatus={TransportStatus} ErrorType={ErrorType}",
+                correlationId, postAttempted, httpStatus, ex.GetType().Name);
+            return Capture(httpStatus.HasValue ? "ResponseBodyReadFailed" : "ProbeRequestFailed", errorType: ex.GetType().Name);
         }
     }
 }
