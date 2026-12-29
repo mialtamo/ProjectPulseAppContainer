@@ -1,3 +1,7 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using System.Net;
 using Microsoft.Extensions.Options;
 using ProjectPulse.Processor.Options;
@@ -65,6 +69,7 @@ if (!string.IsNullOrWhiteSpace(testStorage))
     Check(firstState.StorageAvailable && firstState.Active && firstState.RequiresDocmpProbe, "DOCMP marker durably opens an incident");
     Check(firstState.IncidentId == secondState.IncidentId, "both roles share one incident ID");
     Check(firstState.StartedUtc == secondState.StartedUtc, "both roles share the original outage timestamp");
+    Check(await pulse.TryTakeWorkAsync(ct, allowNotifications: false) is null, "replica with no notification endpoint cannot reserve initial alert");
     var alerts = await Task.WhenAll(pulse.TryTakeWorkAsync(ct), pulseSb.TryTakeWorkAsync(ct));
     var alert = alerts.Single(x => x is not null)!;
     Check(!alert.IsProbe, "only one initial incident notification lease exists");
@@ -87,4 +92,125 @@ if (!string.IsNullOrWhiteSpace(testStorage))
     await pulse.ObserveFailureAsync(true, ct);
     Check((await pulse.GetAsync(ct)).IncidentId != firstState.IncidentId, "new outage receives a new incident ID");
     Check(await pulse.TryTakeWorkAsync(ct) is { IsProbe: false }, "new incident can notify immediately despite prior hourly cooldown");
+
+    var lateOptions = Options.Create(new ClaimProcessorOptions
+    {
+        RequestHistoryTableName = "PulseRecoveryChecks",
+        ServiceBusFullyQualifiedNamespace = "test.servicebus.windows.net",
+        ServiceBusQueueName = Guid.NewGuid().ToString("N")
+    });
+    var lateReplica = new IntegrationOutageState(lateOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<IntegrationOutageState>.Instance);
+    await lateReplica.ObserveFailureAsync(true, ct);
+    await Task.Delay(TimeSpan.FromSeconds(5.5), ct);
+    Check(await lateReplica.TryTakeWorkAsync(ct) is { IsProbe: false }, "overdue probe cannot take priority over the first unsent alert");
+}
+
+
+// Exercise the actual RTA notification serializer, request headers and HTTP response handling
+// using a fake transport. No real RTA API, token or API key is contacted.
+Environment.SetEnvironmentVariable("RequestHistoryStorageConnectionString", "UseDevelopmentStorage=true");
+var originalApiKey = Environment.GetEnvironmentVariable("x-api-key");
+Environment.SetEnvironmentVariable("x-api-key", "test-rta-key");
+try
+{
+    async Task TestNotificationAsync(string adminBase, HttpStatusCode responseStatus, string expectedKey,
+        string description, string reuse = "", string distinctKey = "", string? responseBody = null)
+    {
+        var notificationOptions = Options.Create(new ClaimProcessorOptions
+        {
+            AppApiBaseUrl = "https://rta.example.invalid/api",
+            AppApiScope = "api://fake/.default",
+            RTANotificationsBaseURL = adminBase,
+            RTANotificationsPath = "/admin/notifications",
+            RTANotificationsUseRtaApiKey = reuse,
+            RTANotificationsApiKey = distinctKey
+        });
+        using var handler = new NotificationTestHandler(responseStatus, responseBody);
+        using var http = new HttpClient(handler);
+        var logger = new NotificationTestLogger();
+        var notificationClient = new RtaNotificationClient(new NotificationTestHttpFactory(http),
+            new NotificationTestAuth(), notificationOptions,
+            new IntegrationOutageState(notificationOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<IntegrationOutageState>.Instance),
+            logger);
+        Check(notificationClient.IsConfigured, description + " endpoint is configured");
+        var accepted = await notificationClient.SendIncidentAsync("DOCMP", "DOCMP_UNAVAILABLE",
+            "IntegrationRecoveryWorker.ExecuteAsync", "Generic problem",
+            new Dictionary<string, string> { ["INCIDENT_ID"] = "sample-incident" }, CancellationToken.None);
+        Check(accepted == ((int)responseStatus >= 200 && (int)responseStatus < 300), description + " HTTP acceptance matches status");
+        Check(handler.ApiKey == expectedKey, description + " expected API key policy");
+        Check(handler.Bearer == "fake-token", description + " existing bearer attached");
+        Check(handler.Method == HttpMethod.Post && handler.Endpoint == adminBase.TrimEnd('/') + "/admin/notifications",
+            description + " correct POST endpoint");
+        using var payload = JsonDocument.Parse(handler.Body!);
+        var root = payload.RootElement;
+        Check(root.GetProperty("SOURCE").GetString() == "PULSE" &&
+            root.GetProperty("EXTERNAL_CORRELATION_ID").ValueKind == JsonValueKind.Null &&
+            root.GetProperty("EMAIL_SUBJECT").GetString() == "Error occurred within RTA DocMP Integration Application" &&
+            root.GetProperty("EMAIL_BODY").GetString() == "Generic problem" &&
+            root.GetProperty("LOCATION_IDENTIFIER").GetString() == "IntegrationRecoveryWorker.ExecuteAsync" &&
+            !root.TryGetProperty("REQUEST_ID", out _) && !root.TryGetProperty("REQUEST_QUEUE_ID", out _) &&
+            root.GetProperty("NOTIFICATION_ATTRS").EnumerateArray().Any(a => a.GetProperty("NAME").GetString() == "INCIDENT_ID"),
+            description + " original incident JSON contract");
+        Check(logger.Messages.Any(l => l.Contains("attempting POST")) && logger.Messages.Any(l => l.Contains("HTTP " + (int)responseStatus)),
+            description + " attempt and HTTP result logged");
+        Check(!logger.Messages.Any(l => l.Contains("test-rta-key") || l.Contains("fake-token") || l.Contains("sensitive-validation-value")),
+            description + " secrets and response values not logged");
+        if (responseStatus == HttpStatusCode.BadRequest)
+            Check(logger.Messages.Any(l => l.Contains("ValidationFields=LOCATION_IDENTIFIER")), "400 response logs validation field name");
+    }
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.Created, "test-rta-key", "same-origin 201");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.NoContent, "test-rta-key", "same-origin 204");
+    await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.Accepted, "", "separate origin defaults to no shared key");
+    await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.OK, "test-rta-key", "separate origin explicit shared key", reuse: "true");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "", "bearer-only opt-out", reuse: "false");
+    await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.OK, "admin-key", "dedicated notification key", distinctKey: "admin-key");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.BadRequest, "test-rta-key", "HTTP 400 rejection",
+        responseBody: """{"errors":{"LOCATION_IDENTIFIER":["sensitive-validation-value"]}}""");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.Unauthorized, "test-rta-key", "HTTP 401 rejection");
+}
+finally { Environment.SetEnvironmentVariable("x-api-key", originalApiKey); }
+
+sealed class NotificationTestHandler(HttpStatusCode result, string? responseBody) : HttpMessageHandler
+{
+    public string ApiKey { get; private set; } = "";
+    public string? Bearer { get; private set; }
+    public string? Endpoint { get; private set; }
+    public HttpMethod? Method { get; private set; }
+    public string? Body { get; private set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Headers.TryGetValues("x-api-key", out var keys)) ApiKey = keys.Single();
+        Bearer = request.Headers.Authorization?.Parameter;
+        Endpoint = request.RequestUri?.AbsoluteUri;
+        Method = request.Method;
+        Body = await request.Content!.ReadAsStringAsync(cancellationToken);
+        return new HttpResponseMessage(result)
+        {
+            Content = new StringContent(responseBody ?? "", Encoding.UTF8, "application/json")
+        };
+    }
+}
+
+sealed class NotificationTestHttpFactory(HttpClient client) : IHttpClientFactory
+{
+    public HttpClient CreateClient(string name) => client;
+}
+
+sealed class NotificationTestAuth : IAuthHeaderProvider
+{
+    public Task ApplyBearerTokenAsync(HttpRequestMessage request, string scope, CancellationToken cancellationToken)
+    {
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "fake-token");
+        return Task.CompletedTask;
+    }
+}
+
+sealed class NotificationTestLogger : ILogger<RtaNotificationClient>
+{
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
 }

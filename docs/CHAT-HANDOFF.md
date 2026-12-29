@@ -1,6 +1,6 @@
 # Project Pulse chat handoff
 
-Updated 2026-12-28. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
+Updated 2026-12-29. This is a working context checkpoint, not a transcript. Verify current branch and code before editing.
 
 ## Start here
 
@@ -46,3 +46,8 @@ Ask ChatGPT to read this file and the development prompt from GitHub, inspect la
 ## 0.0.121 consolidated incident notifications and synthetic recovery
 
 Branch fix/consolidated-outage-notifications extends both runtime roles with shared queue-scoped Table Storage outage coordination, cross-replica ETag leases, and an independent recovery worker. The existing RTA notification API JSON, subject, SOURCE and LOCATION_IDENTIFIER are retained; incident attributes replace per-claim data. Initial alert is independent of claim exhaustion, with hourly reminders only following failed probes. APIM marker classification precedes business errors and requires the response token for confirmed DOCMP outage. Both roles stop real APIM sends while latched, including after waiting at the concurrency gate; the RTA role follows configured outage mode, and Service Bus continues original bounded retry/final status processing. The synthetic POST uses DOCMP_RECOVERY_PROBE_PAYLOAD, expected JSON errorCode/status (defaults ACC-NOTF-001 and 404), response-token validation and existing APIM authentication. No claim history, Service Bus or RTA writeback from probes. The approved payload is supplied separately as a secret/env value in both apps, never committed. APIM gateway health alone cannot clear a confirmed DOCMP outage. Configure identical namespace, queue and storage/table across roles. Broker TTL and processing capacity limit timely final writebacks, and notification delivery cannot be exactly-once in ambiguous network/crash cases. PR #81: GitHub Actions run 52369227946 passed the .NET Release build and all 28 recovery, polling-mode and shared Azure Table emulator checks. Live customer APIM/DOCMP/RTA and Service Bus integration verification remains pending. See CONFIGURATION.md for settings and APIM on-error requirements.
+
+
+## 0.0.122 notification delivery follow-up
+
+Customer reports zero admin notifications after deploying 0.0.121. Code review found missing x-api-key on the existing notification sender, acceptance limited to HTTP 200, and no validation-field or pre-send diagnostics. Correct those issues while retaining JSON and bearer scope. Same-origin RTA key reuse is automatic; cross-origin reuse is opt-in via RTANotificationsUseRtaApiKey=true or configure RTANotificationsApiKey separately. Disable reuse for bearer-only auth. Actual 502/503/504 and unusable explicit outage markers now open generic integration incidents when no validated DOCMP marker exists. A replica lacking a notification endpoint no longer owns the alert lease; initial alert takes priority over a due probe. Added fake HTTP transport coverage including headers, contract, status and diagnostics, plus shared-storage lease regression. Customer logging and endpoint auth requirements requested; live root cause not confirmed.

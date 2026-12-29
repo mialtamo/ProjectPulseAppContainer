@@ -14,6 +14,11 @@ public sealed class IntegrationRecoveryWorker(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var notificationsConfigured = notifications.IsConfigured;
+        logger.LogInformation("Integration recovery worker started. Role={Role} NotificationEndpointConfigured={Configured}",
+            Environment.GetEnvironmentVariable("PROJECT_PULSE_ROLE") ?? "UNKNOWN", notificationsConfigured);
+        if (!notificationsConfigured)
+            logger.LogError("This replica cannot send admin notifications: configure RTANotificationsBaseURL and RTANotificationsPath. It will not reserve notification delivery work.");
         string? lastIncident = null;
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -28,7 +33,7 @@ public sealed class IntegrationRecoveryWorker(
                 if (state.StorageAvailable && state.Active)
                 {
                     lastIncident = state.IncidentId;
-                    var work = await outage.TryTakeWorkAsync(stoppingToken);
+                    var work = await outage.TryTakeWorkAsync(stoppingToken, allowNotifications: notificationsConfigured);
                     if (work is not null)
                     {
                         var success = false;
@@ -44,6 +49,7 @@ public sealed class IntegrationRecoveryWorker(
                             }
                             else
                             {
+                                logger.LogInformation("RTA admin notification reserved. Incident={IncidentId}", work.Incident.IncidentId);
                                 var source = work.Incident.RequiresDocmpProbe ? "DOCMP" : "APIM";
                                 success = await notifications.SendIncidentAsync(source, source + "_UNAVAILABLE",
                                     $"{nameof(IntegrationRecoveryWorker)}.{nameof(ExecuteAsync)}",
@@ -59,6 +65,8 @@ public sealed class IntegrationRecoveryWorker(
                         {
                             logger.LogWarning("Integration outage work failed. Probe={IsProbe} ErrorType={ErrorType}", work.IsProbe, ex.GetType().Name);
                         }
+                        if (!work.IsProbe && !success)
+                            logger.LogWarning("RTA admin notification not accepted. Incident={IncidentId}. Delivery will retry while the incident remains active.", work.Incident.IncidentId);
                         await outage.CompleteWorkAsync(work, success, stoppingToken);
                     }
                 }
@@ -73,3 +81,4 @@ public sealed class IntegrationRecoveryWorker(
         }
     }
 }
+

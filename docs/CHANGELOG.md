@@ -1,5 +1,13 @@
 # Change log
 
+## 2026-12-29 - Build 0.0.122
+
+- Follow-up after customer reported no RTA admin notifications in 0.0.121: notification client previously omitted x-api-key, treated only HTTP 200 as accepted, and discarded response diagnostics. Reuse RTA key for same origin, support explicit reuse or a dedicated key for separate notification origin, accept successful 2xx responses, prevent redirects and log each attempt/result without credential or payload values.
+- Report safe validation-field names on rejected responses. Preserve notification JSON schema, subject, bearer scope and consolidated incident behavior.
+- Ensure actual APIM gateway 502/503/504 triggers an incident even with a JSON errorCode; log untrusted outage markers and treat them as generic integration failures, not confirmed DOCMP outages. Prevent notification-unconfigured replicas from taking alert leases and prioritize initial alerts over overdue probes.
+- Add fake-HTTP transport notification regression checks. Customer root cause not yet confirmed; live logs and deployment verification pending.
+
+
 ## 2026-12-28 - Build 0.0.121
 
 - Coordinate a durable APIM/DOCMP outage and one consolidated admin notification across both runtime roles and replicas.
@@ -79,3 +87,4 @@
 - Bumped the ACR image tag in `VERSION` to `0.0.86`. This tag is separate from the UI version label and Azure revision number. The deployment workflow targets both the RTA and Service Bus Container Apps; rollout completion should be confirmed by checking each app's latest ready revision.
 
 The ledger was merged in [PR #37](https://github.com/mialtamo/ProjectPulseAppContainer/pull/37). The build tag is an image identifier, not an assertion that Azure has finished making the resulting revision ready.
+

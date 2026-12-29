@@ -13,6 +13,8 @@ namespace ProjectPulse.Processor.Services;
 
 public interface IRtaNotificationClient
 {
+    bool IsConfigured { get; }
+
     Task<bool> SendIncidentAsync(string failureSource, string failureType, string locationIdentifier,
         string emailBody, IReadOnlyDictionary<string, string> attributes, CancellationToken cancellationToken);
 
@@ -39,6 +41,63 @@ public sealed class RtaNotificationClient(
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
     private readonly ClaimProcessorOptions _options = options.Value;
+
+    public bool IsConfigured => TryGetEndpoint(out _);
+
+    private bool TryGetEndpoint(out Uri? endpoint)
+    {
+        endpoint = null;
+        if (string.IsNullOrWhiteSpace(_options.RTANotificationsBaseURL)) return false;
+        try
+        {
+            var baseAddress = EndpointUri.NormalizeBaseAddress(_options.RTANotificationsBaseURL, nameof(_options.RTANotificationsBaseURL));
+            var path = string.IsNullOrWhiteSpace(_options.RTANotificationsPath) ? "/admin/notifications" : _options.RTANotificationsPath;
+            endpoint = EndpointUri.Combine(baseAddress, path);
+            return true;
+        }
+        catch (UriFormatException) { return false; }
+    }
+
+    private void ApplyNotificationApiKey(HttpRequestMessage request, Uri endpoint)
+    {
+        if (!string.IsNullOrWhiteSpace(_options.RTANotificationsApiKey))
+        {
+            request.Headers.TryAddWithoutValidation("x-api-key", _options.RTANotificationsApiKey);
+            return;
+        }
+
+        // Reuse the ordinary RTA key automatically only for the same origin. An administrator
+        // must explicitly opt in to sending that credential to a separate notification origin.
+        var sameOrigin = Uri.TryCreate(_options.AppApiBaseUrl, UriKind.Absolute, out var appUri)
+            && string.Equals(appUri.GetLeftPart(UriPartial.Authority), endpoint.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+        if (bool.TryParse(_options.RTANotificationsUseRtaApiKey, out var reuse) ? reuse : sameOrigin)
+            RtaApiKeyHeader.Apply(request, _options);
+    }
+
+    private static async Task<string> GetValidationFieldsAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        // Log only structured validation field names, not the response body, credentials or values.
+        try
+        {
+            if (response.Content.Headers.ContentLength is > 16384) return "not-read";
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (body.Length > 16384) return "not-read";
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("errors", out var errors) ||
+                errors.ValueKind != JsonValueKind.Object) return "none";
+            var fields = errors.EnumerateObject()
+                .Select(property => property.Name)
+                .Where(name => name.Length is > 0 and <= 128 && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '$' or '[' or ']'))
+                .Take(10);
+            return string.Join(",", fields);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+            ex is JsonException or HttpRequestException or InvalidOperationException)
+        {
+            return "unavailable";
+        }
+    }
 
     private readonly SemaphoreSlim _notificationGate = new(1, 1);
     private DateTimeOffset _nextNotificationUtc = DateTimeOffset.MinValue;
@@ -147,33 +206,14 @@ public sealed class RtaNotificationClient(
         string locationIdentifier, string emailBody,
         IReadOnlyDictionary<string, string> attributes, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.RTANotificationsBaseURL))
+        if (!TryGetEndpoint(out var endpoint) || endpoint is null)
         {
             logger.LogError(
-                "RTA notification was not sent because RTANotificationsBaseURL is not configured. Source={Source} Type={Type}",
-                failureSource,
-                failureType);
+                "RTA notification was not sent: RTANotificationsBaseURL or RTANotificationsPath is missing or invalid. Source={Source} Type={Type}",
+                failureSource, failureType);
             return false;
         }
-
-        var path = string.IsNullOrWhiteSpace(_options.RTANotificationsPath)
-            ? "/admin/notifications"
-            : _options.RTANotificationsPath;
-        Uri endpoint;
-        try
-        {
-            var baseAddress = EndpointUri.NormalizeBaseAddress(
-                _options.RTANotificationsBaseURL,
-                nameof(_options.RTANotificationsBaseURL));
-            endpoint = EndpointUri.Combine(baseAddress, path);
-        }
-        catch (UriFormatException ex)
-        {
-            logger.LogError(
-                ex,
-                "RTA notification was not sent because RTANotificationsBaseURL is invalid.");
-            return false;
-        }
+        var endpointForLogs = endpoint.GetLeftPart(UriPartial.Path);
 
         var notificationAttributes = new List<NotificationAttribute>
         {
@@ -209,36 +249,37 @@ public sealed class RtaNotificationClient(
 
         try
         {
+            ApplyNotificationApiKey(request, endpoint);
+            logger.LogInformation(
+                "RTA admin notification preparing POST. Endpoint={Endpoint} Source={Source} Type={Type} ApiKeyAttached={ApiKeyAttached} BearerScopeConfigured={BearerScopeConfigured}",
+                endpointForLogs, failureSource, failureType, request.Headers.Contains("x-api-key"),
+                !string.IsNullOrWhiteSpace(_options.AppApiScope));
             await authHeaderProvider.ApplyBearerTokenAsync(request, _options.AppApiScope, cancellationToken);
             var client = httpClientFactory.CreateClient("RtaNotifications");
+            logger.LogInformation(
+                "RTA admin notification attempting POST. Endpoint={Endpoint} BearerAttached={BearerAttached}",
+                endpointForLogs, request.Headers.Authorization is not null);
             using var response = await client.SendAsync(request, cancellationToken);
-            if (response.StatusCode != HttpStatusCode.OK)
+            if (!response.IsSuccessStatusCode)
             {
+                var fields = await GetValidationFieldsAsync(response, cancellationToken);
                 logger.LogError(
-                    "RTA admin notification failed. HTTP {StatusCode} from {Endpoint}. Source={Source} Type={Type}",
-                    (int)response.StatusCode,
-                    endpoint,
-                    failureSource,
-                    failureType);
+                    "RTA admin notification failed. HTTP {StatusCode} from {Endpoint}. Source={Source} Type={Type} ValidationFields={ValidationFields}",
+                    (int)response.StatusCode, endpointForLogs, failureSource, failureType, fields);
                 return false;
             }
 
             logger.LogWarning(
-                "RTA admin notification sent. Source={Source} Type={Type} RequestId={RequestId} RequestQueueId={RequestQueueId}",
-                failureSource,
-                failureType,
-                payload.RequestId,
-                payload.RequestQueueId);
+                "RTA admin notification accepted. HTTP {StatusCode} Endpoint={Endpoint} Source={Source} Type={Type} RequestId={RequestId} RequestQueueId={RequestQueueId}",
+                (int)response.StatusCode, endpointForLogs, failureSource, failureType, payload.RequestId, payload.RequestQueueId);
             return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogError(
                 ex,
                 "RTA admin notification request failed. Endpoint={Endpoint} Source={Source} Type={Type}",
-                endpoint,
-                failureSource,
-                failureType);
+                endpointForLogs, failureSource, failureType);
             return false;
         }
     }
@@ -310,4 +351,5 @@ public sealed class RtaNotificationClient(
         [property: JsonPropertyName("NAME")] string Name,
         [property: JsonPropertyName("VALUE")] string Value);
 }
+
 

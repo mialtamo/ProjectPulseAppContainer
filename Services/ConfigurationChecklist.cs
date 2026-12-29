@@ -149,6 +149,16 @@ public sealed class ConfigurationChecklist(
             required: false,
             configuredValue: notificationUrl);
 
+        var notificationKey = Get("RTANotificationsApiKey");
+        var notificationKeyReuse = Get("RTANotificationsUseRtaApiKey");
+        var reuseValid = string.IsNullOrWhiteSpace(notificationKeyReuse) || bool.TryParse(notificationKeyReuse, out _);
+        Add(checks, "RTA notification API key policy", "RTANotificationsUseRtaApiKey",
+            reuseValid ? "Ready" : "Warning",
+            !reuseValid ? "Use true, false, or leave unset for same-origin reuse."
+                : !string.IsNullOrWhiteSpace(notificationKey) ? "A dedicated notification key is configured. Its value is hidden."
+                : string.IsNullOrWhiteSpace(notificationKeyReuse) ? "The ordinary RTA key is reused only for the same origin."
+                : "The notification key reuse policy is explicitly configured.");
+
         var apiKey = Get("x-api-key");
         Add(
             checks,
@@ -210,3 +220,4 @@ public sealed class ConfigurationChecklist(
         string details) =>
         checks.Add(new ConfigurationCheck(name, setting, status, details));
 }
+

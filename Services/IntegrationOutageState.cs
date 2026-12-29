@@ -118,7 +118,7 @@ public sealed class IntegrationOutageState
         throw new InvalidOperationException("Could not reserve an integration outage after concurrent updates.");
     }
 
-    public async Task<IntegrationOutageWork?> TryTakeWorkAsync(CancellationToken token)
+    public async Task<IntegrationOutageWork?> TryTakeWorkAsync(CancellationToken token, bool allowNotifications = true)
     {
         await _gate.WaitAsync(token);
         try
@@ -128,17 +128,17 @@ public sealed class IntegrationOutageState
             var incident = Cache(row);
             if (!incident.Active || row is null) return null;
             var now = DateTimeOffset.UtcNow;
-            // A probe takes priority when both tasks are due, so repeated notification errors cannot delay recovery.
-            var probe = (row.GetDateTimeOffset("NextProbeUtc") ?? now) <= now;
-            if (!probe)
-            {
-                if ((row.GetDateTimeOffset("NextNotificationUtc") ?? now) > now) return null;
-                var lastNotification = row.GetDateTimeOffset("LastNotificationUtc") ?? DateTimeOffset.MinValue;
-                var lastFailedProbe = row.GetDateTimeOffset("LastFailedProbeUtc") ?? DateTimeOffset.MinValue;
-                if (lastNotification >= incident.StartedUtc &&
-                    (lastFailedProbe <= lastNotification || !string.IsNullOrEmpty(row.GetString("ProbeOwner"))))
-                    return null;
-            }
+            // Give the first alert priority if it is due, even when a restarted worker
+            // finds a probe already due. Reminders never take priority over recovery.
+            var lastNotification = row.GetDateTimeOffset("LastNotificationUtc") ?? DateTimeOffset.MinValue;
+            var lastFailedProbe = row.GetDateTimeOffset("LastFailedProbeUtc") ?? DateTimeOffset.MinValue;
+            var firstAlert = lastNotification < incident.StartedUtc;
+            var notificationDue = allowNotifications &&
+                (row.GetDateTimeOffset("NextNotificationUtc") ?? now) <= now &&
+                (firstAlert || (lastFailedProbe > lastNotification && string.IsNullOrEmpty(row.GetString("ProbeOwner"))));
+            var probeDue = (row.GetDateTimeOffset("NextProbeUtc") ?? now) <= now;
+            if (!notificationDue && !probeDue) return null;
+            var probe = probeDue && !(notificationDue && firstAlert);
             var owner = Guid.NewGuid().ToString("N");
             row[probe ? "ProbeOwner" : "NotificationOwner"] = owner;
             // Lease exceeds the bounded HTTP work timeout; it also permits recovery after a replica dies.
@@ -242,3 +242,4 @@ public sealed class IntegrationOutageState
     private static int ReadSeconds(string name, int fallback, int min, int max) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? Math.Clamp(value, min, max) : fallback;
 }
+

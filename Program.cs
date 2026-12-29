@@ -53,7 +53,9 @@ builder.Services.AddHttpClient("Apim", (sp, client) =>
 builder.Services.AddHttpClient("RtaNotifications", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
-});
+})
+// Never forward the configured notification API key to a redirect destination.
+.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 builder.Services.AddHttpClient("HealthCheck", client =>
 {
@@ -982,4 +984,5 @@ static IResult? RequireProjectPulseAdmin(HttpContext context, bool redirectToLog
         return Results.Unauthorized();
     }
 }
+
 
