@@ -5,7 +5,7 @@
 - Follow-up after customer reported no RTA admin notifications in 0.0.121: notification client previously omitted x-api-key, treated only HTTP 200 as accepted, and discarded response diagnostics. Reuse RTA key for same origin, support explicit reuse or a dedicated key for separate notification origin, accept successful 2xx responses, prevent redirects and log each attempt/result without credential or payload values.
 - Report safe validation-field names on rejected responses. Preserve notification JSON schema, subject, bearer scope and consolidated incident behavior.
 - Ensure actual APIM gateway 502/503/504 triggers an incident even with a JSON errorCode; log untrusted outage markers and treat them as generic integration failures, not confirmed DOCMP outages. Prevent notification-unconfigured replicas from taking alert leases and prioritize initial alerts over overdue probes.
-- Add fake-HTTP transport notification regression checks. Customer root cause not yet confirmed; live logs and deployment verification pending.
+- Add fake-HTTP transport notification regression checks. PR #82: GitHub Actions run 52578917755 passed the .NET Release build and all 95 checks. Customer root cause not yet confirmed; live logs and deployment verification pending.
 
 
 ## 2026-12-28 - Build 0.0.121
