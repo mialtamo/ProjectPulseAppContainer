@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using ProjectPulse.Processor.ContainerApp;
+using ProjectPulse.Processor.Models;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -32,6 +35,36 @@ Check(!Recovery(HttpStatusCode.OK, expectedBody, null), "missing token is not re
 Check(!Recovery(HttpStatusCode.OK, expectedBody, "wrong"), "wrong token is not recovery");
 Check(!Recovery(HttpStatusCode.OK, expectedBody, unavailable: true), "unavailable marker overrides JSON");
 Check(!Recovery(HttpStatusCode.ServiceUnavailable, expectedBody), "gateway 503 is not recovery");
+
+DocmpProbeResult AnalyzeRecovery(HttpStatusCode http, string body, string? token)
+{
+    using var response = new HttpResponseMessage(http);
+    if (token is not null) response.Headers.TryAddWithoutValidation(options.ApimResponseHeaderName, token);
+    return DocmpRecoveryProbe.EvaluateResponse(response, body, options, "ACC-NOTF-001", 404);
+}
+Check(AnalyzeRecovery(HttpStatusCode.OK, expectedBody, null).Reason == "MissingResponseToken", "diagnostics distinguish missing response token");
+Check(AnalyzeRecovery(HttpStatusCode.OK, expectedBody, "wrong").Reason == "ResponseTokenMismatch", "diagnostics distinguish token mismatch");
+var mismatch = AnalyzeRecovery(HttpStatusCode.OK, """{"errorCode":"OTHER","status":400}""", "test-token");
+Check(mismatch.Reason == "UnexpectedJsonErrorCode" && mismatch.ErrorCode == "OTHER" && mismatch.JsonStatus == 400,
+    "diagnostics identify actual JSON code and numeric status without raw body");
+Check(AnalyzeRecovery(HttpStatusCode.OK, """{"errorCode":"ACC-NOTF-001","status":"404"}""", "test-token").Reason == "JsonStatusMissingOrNotNumeric",
+    "diagnostics distinguish nonnumeric status");
+Check(AnalyzeRecovery(HttpStatusCode.OK, """{"errorCode":"ACC-NOTF-001","status":400}""", "test-token").Reason == "UnexpectedJsonStatus",
+    "diagnostics distinguish unexpected JSON status");
+Check(AnalyzeRecovery(HttpStatusCode.OK, "<html>OK</html>", "test-token").Reason == "ResponseInvalidJson", "diagnostics distinguish malformed response");
+
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_PROBE_ENABLED", "true");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_EXPECTED_ERROR_CODE", "ACC-NOTF-001");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_EXPECTED_STATUS", "404");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_PROBE_PAYLOAD", null);
+Check(DocmpRecoveryProbe.InspectConfiguration().Reason == "ProbePayloadMissing", "missing payload detected without revealing value");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_PROBE_PAYLOAD", "{bad-json");
+Check(DocmpRecoveryProbe.InspectConfiguration().Reason == "ProbePayloadInvalidJson", "invalid payload detected");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_PROBE_PAYLOAD", """{"patientIcn":"synthetic-test-only"}""");
+Check(DocmpRecoveryProbe.InspectConfiguration().Ready, "synthetic JSON object is ready");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_EXPECTED_STATUS", "200");
+Check(!DocmpRecoveryProbe.InspectConfiguration().Ready, "invalid expected status detected");
+Environment.SetEnvironmentVariable("DOCMP_RECOVERY_EXPECTED_STATUS", "404");
 
 Environment.SetEnvironmentVariable("APIM_OUTAGE_MODE", "BUFFER_THEN_STOP");
 Environment.SetEnvironmentVariable("APIM_OUTAGE_POLL_STOP_SECONDS", "300");
@@ -78,6 +111,8 @@ if (!string.IsNullOrWhiteSpace(testStorage))
     await pulseSb.ObserveFailureAsync(false, ct);
     Check((await pulseSb.GetAsync(ct)).RequiresDocmpProbe, "gateway-only observation cannot weaken the DOCMP latch");
     await Task.Delay(TimeSpan.FromSeconds(5.5), ct);
+    Check(await pulse.TryTakeWorkAsync(ct, allowNotifications: false, allowDocmpProbe: false) is null,
+        "replica with invalid or missing DOCMP configuration cannot reserve confirmed recovery probe");
     var probes = await Task.WhenAll(pulse.TryTakeWorkAsync(ct), pulseSb.TryTakeWorkAsync(ct));
     var recovery = probes.Single(x => x is not null)!;
     Check(recovery.IsProbe, "only one role owns the scheduled recovery probe");
@@ -103,6 +138,59 @@ if (!string.IsNullOrWhiteSpace(testStorage))
     await lateReplica.ObserveFailureAsync(true, ct);
     await Task.Delay(TimeSpan.FromSeconds(5.5), ct);
     Check(await lateReplica.TryTakeWorkAsync(ct) is { IsProbe: false }, "overdue probe cannot take priority over the first unsent alert");
+
+    // Exercise the actual competing recovery worker, configured probe POST, authentication,
+    // JSON evaluation, durable recovery commit and other role's observation end to end.
+    var workerOptions = Options.Create(new ClaimProcessorOptions
+    {
+        RequestHistoryTableName = "PulseRecoveryChecks",
+        ServiceBusFullyQualifiedNamespace = "test.servicebus.windows.net",
+        ServiceBusQueueName = Guid.NewGuid().ToString("N"),
+        ApimBaseUrl = "https://apim.example.invalid",
+        ApimAdjudicationPath = "/docmp/accumulator/retrieve",
+        ApimResponseToken = "test-token",
+        ApimScope = "api://fake/.default"
+    });
+    var workerState = new IntegrationOutageState(workerOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<IntegrationOutageState>.Instance);
+    var otherRole = new IntegrationOutageState(workerOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<IntegrationOutageState>.Instance);
+    await workerState.ObserveFailureAsync(true, ct);
+    using var transport = new RecoverySequenceHandler();
+    using var apimClient = new HttpClient(transport) { BaseAddress = new Uri("https://apim.example.invalid/") };
+    var factory = new NotificationTestHttpFactory(apimClient);
+    var auth = new NotificationTestAuth();
+    var probeLogger = new RecoveryTestLogger<DocmpRecoveryProbe>();
+    var workerLogger = new RecoveryTestLogger<IntegrationRecoveryWorker>();
+    var synthetic = new DocmpRecoveryProbe(factory, auth, workerOptions, probeLogger);
+    var noNotifications = new RtaNotificationClient(factory, auth, workerOptions, workerState,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<RtaNotificationClient>.Instance);
+    using var worker = new IntegrationRecoveryWorker(workerState, new HealthyGatewayTest(), synthetic, noNotifications,
+        new OutboundCircuitBreaker(workerOptions), workerLogger);
+    using var workerTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var workerCt = workerTimeout.Token;
+    await worker.StartAsync(workerCt);
+    try
+    {
+        while (!probeLogger.Messages.Any(l => l.Contains("Reason=UnexpectedJsonStatus")))
+            await Task.Delay(100, workerCt);
+        Check((await otherRole.GetAsync(workerCt)).Active, "real recovery worker retains outage after unexpected JSON status despite APIM 200");
+        while ((await otherRole.GetAsync(workerCt)).Active)
+            await Task.Delay(100, workerCt);
+        Check(transport.Calls >= 2 && transport.Method == HttpMethod.Post &&
+            transport.Endpoint == "https://apim.example.invalid/docmp/accumulator/retrieve" &&
+            transport.Bearer == "fake-token" && transport.Body == """{"patientIcn":"synthetic-test-only"}""",
+            "real recovery worker sends authenticated isolated POST using configured payload and retrieval route");
+        Check(probeLogger.Messages.Any(l => l.Contains("Healthy=True") && l.Contains("JsonStatus=404") && l.Contains("ResponseTokenValid=True")),
+            "real recovery probe reports verified JSON status and token");
+        while (!workerLogger.Messages.Any(l => l.Contains("Healthy=True") && l.Contains("SharedStateUpdated=True")))
+            await Task.Delay(100, workerCt);
+        Check(workerLogger.Messages.Any(l => l.Contains("Healthy=True") && l.Contains("SharedStateUpdated=True")),
+            "real recovery worker commits verified transition to shared storage");
+        Check(!probeLogger.Messages.Any(l => l.Contains("synthetic-test-only") || l.Contains("test-token") || l.Contains("fake-token")),
+            "probe diagnostics omit synthetic payload and token values");
+        Check(tracker.Evaluate(true).Action == ApimOutageAction.SendToApim,
+            "shared recovery permits normal polling when gateway and RTA are healthy");
+    }
+    finally { await worker.StopAsync(CancellationToken.None); }
 }
 
 
@@ -213,4 +301,51 @@ sealed class NotificationTestLogger : ILogger<RtaNotificationClient>
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
         Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
+}
+
+
+sealed class RecoverySequenceHandler : HttpMessageHandler
+{
+    private int _calls;
+    public int Calls => Volatile.Read(ref _calls);
+    public HttpMethod? Method { get; private set; }
+    public string? Endpoint { get; private set; }
+    public string? Bearer { get; private set; }
+    public string? Body { get; private set; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Method = request.Method;
+        Endpoint = request.RequestUri?.AbsoluteUri;
+        Bearer = request.Headers.Authorization?.Parameter;
+        Body = await request.Content!.ReadAsStringAsync(cancellationToken);
+        var call = Interlocked.Increment(ref _calls);
+        var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(call == 1
+                ? """{"errorCode":"ACC-NOTF-001","status":400}"""
+                : """{"errorCode":"ACC-NOTF-001","status":404}""", Encoding.UTF8, "application/json")
+        };
+        response.Headers.TryAddWithoutValidation("X-Pulse-Response-Token", "test-token");
+        return response;
+    }
+}
+
+sealed class HealthyGatewayTest : IHealthGate
+{
+    private static readonly HealthResult Healthy = new(true, "Fake", 200);
+    public Task<HealthResult> CheckApimAsync(CancellationToken cancellationToken) => Task.FromResult(Healthy);
+    public Task<HealthResult> CheckRtaAsync(CancellationToken cancellationToken) => Task.FromResult(Healthy);
+    public Task<(HealthResult AppApi, HealthResult Apim)> CheckAsync(CancellationToken cancellationToken) =>
+        Task.FromResult((Healthy, Healthy));
+    public Task<(HealthResult RtaApi, HealthResult RtaDatabase, HealthResult Apim)> CheckDetailedAsync(CancellationToken cancellationToken) =>
+        Task.FromResult((Healthy, Healthy, Healthy));
+}
+
+sealed class RecoveryTestLogger<T> : ILogger<T>
+{
+    public ConcurrentQueue<string> Messages { get; } = new();
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter) => Messages.Enqueue(formatter(state, exception));
 }

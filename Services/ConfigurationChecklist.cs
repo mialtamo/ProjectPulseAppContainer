@@ -113,6 +113,13 @@ public sealed class ConfigurationChecklist(
                 ? "Set the APIM response-token secret; its value is never displayed."
                 : "The response-token secret is configured.");
 
+        var probeConfiguration = DocmpRecoveryProbe.InspectConfiguration();
+        Add(checks, "DOCMP synthetic recovery probe", "DOCMP_RECOVERY_PROBE_PAYLOAD",
+            probeConfiguration.Ready ? "Ready" : "Warning",
+            probeConfiguration.Ready
+                ? "Synthetic payload and expected JSON response are configured. Payload value is hidden."
+                : $"Recovery probe is not ready: {probeConfiguration.Reason}. A confirmed DOCMP outage cannot be cleared by this replica.");
+
         var writebackValue = Get("RtaStatusWritebackEnabled");
         var writebackEnabled = bool.TryParse(writebackValue, out var parsedWriteback)
             ? parsedWriteback
@@ -220,4 +227,5 @@ public sealed class ConfigurationChecklist(
         string details) =>
         checks.Add(new ConfigurationCheck(name, setting, status, details));
 }
+
 

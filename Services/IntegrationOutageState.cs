@@ -118,7 +118,7 @@ public sealed class IntegrationOutageState
         throw new InvalidOperationException("Could not reserve an integration outage after concurrent updates.");
     }
 
-    public async Task<IntegrationOutageWork?> TryTakeWorkAsync(CancellationToken token, bool allowNotifications = true)
+    public async Task<IntegrationOutageWork?> TryTakeWorkAsync(CancellationToken token, bool allowNotifications = true, bool allowDocmpProbe = true, bool allowGatewayProbe = true)
     {
         await _gate.WaitAsync(token);
         try
@@ -136,7 +136,8 @@ public sealed class IntegrationOutageState
             var notificationDue = allowNotifications &&
                 (row.GetDateTimeOffset("NextNotificationUtc") ?? now) <= now &&
                 (firstAlert || (lastFailedProbe > lastNotification && string.IsNullOrEmpty(row.GetString("ProbeOwner"))));
-            var probeDue = (row.GetDateTimeOffset("NextProbeUtc") ?? now) <= now;
+            var probeEligible = incident.RequiresDocmpProbe ? allowDocmpProbe : allowGatewayProbe;
+            var probeDue = probeEligible && (row.GetDateTimeOffset("NextProbeUtc") ?? now) <= now;
             if (!notificationDue && !probeDue) return null;
             var probe = probeDue && !(notificationDue && firstAlert);
             var owner = Guid.NewGuid().ToString("N");
@@ -153,7 +154,7 @@ public sealed class IntegrationOutageState
         finally { _gate.Release(); }
     }
 
-    public async Task CompleteWorkAsync(IntegrationOutageWork work, bool success, CancellationToken token)
+    public async Task<bool> CompleteWorkAsync(IntegrationOutageWork work, bool success, CancellationToken token)
     {
         await _gate.WaitAsync(token);
         try
@@ -164,7 +165,12 @@ public sealed class IntegrationOutageState
                 var incident = Cache(row);
                 var ownerProperty = work.IsProbe ? "ProbeOwner" : "NotificationOwner";
                 if (row is null || incident.IncidentId != work.Incident.IncidentId ||
-                    row.GetString(ownerProperty) != work.Owner) return;
+                    row.GetString(ownerProperty) != work.Owner)
+                {
+                    _logger.LogWarning("Integration work completion ignored: incident or lease owner changed. Incident={IncidentId} Probe={IsProbe}",
+                        work.Incident.IncidentId, work.IsProbe);
+                    return false;
+                }
                 var now = DateTimeOffset.UtcNow;
                 row[ownerProperty] = "";
                 if (work.IsProbe && success)
@@ -185,11 +191,15 @@ public sealed class IntegrationOutageState
                 Cache(row);
                 if (work.IsProbe && success)
                     _logger.LogInformation("Shared integration outage recovered. Incident={IncidentId}", work.Incident.IncidentId);
-                return;
+                return true;
             }
             throw new InvalidOperationException("Could not complete shared outage work after concurrent updates.");
         }
-        catch (Exception ex) when (!token.IsCancellationRequested) { StorageUnavailable(ex); }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            StorageUnavailable(ex);
+            return false;
+        }
         finally { _gate.Release(); }
     }
 
@@ -242,4 +252,5 @@ public sealed class IntegrationOutageState
     private static int ReadSeconds(string name, int fallback, int min, int max) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? Math.Clamp(value, min, max) : fallback;
 }
+
 

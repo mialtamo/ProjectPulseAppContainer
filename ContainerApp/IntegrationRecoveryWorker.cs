@@ -15,6 +15,13 @@ public sealed class IntegrationRecoveryWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var notificationsConfigured = notifications.IsConfigured;
+        var probeConfiguration = DocmpRecoveryProbe.InspectConfiguration();
+        // A deliberately disabled or absent payload can recover a gateway-only outage using GET.
+        // Invalid configuration must never silently downgrade a synthetic check to GET.
+        var gatewayOnlyFallback = probeConfiguration.Reason is "ProbeDisabled" or "ProbePayloadMissing";
+        logger.LogInformation("DOCMP recovery configuration. Enabled={Enabled} PayloadPresent={PayloadPresent} Ready={Ready} Reason={Reason} IntervalSeconds={IntervalSeconds} ExpectedErrorCode={ExpectedErrorCode} ExpectedJsonStatus={ExpectedJsonStatus}",
+            probeConfiguration.Enabled, probeConfiguration.PayloadPresent, probeConfiguration.Ready, probeConfiguration.Reason,
+            IntegrationOutageState.ProbeSeconds, probeConfiguration.ExpectedErrorCode, probeConfiguration.ExpectedStatus);
         logger.LogInformation("Integration recovery worker started. Role={Role} NotificationEndpointConfigured={Configured}",
             Environment.GetEnvironmentVariable("PROJECT_PULSE_ROLE") ?? "UNKNOWN", notificationsConfigured);
         if (!notificationsConfigured)
@@ -32,8 +39,17 @@ public sealed class IntegrationRecoveryWorker(
                 }
                 if (state.StorageAvailable && state.Active)
                 {
+                    if (lastIncident != state.IncidentId)
+                    {
+                        logger.LogWarning("Integration recovery monitoring active. Incident={IncidentId} DOCMPProbeRequired={RequiresDocmpProbe} ProbeReady={ProbeReady}",
+                            state.IncidentId, state.RequiresDocmpProbe, probeConfiguration.Ready);
+                        if (state.RequiresDocmpProbe && !probeConfiguration.Ready)
+                            logger.LogWarning("This replica cannot perform DOCMP recovery probes. Incident={IncidentId} Reason={Reason}. A properly configured replica must verify recovery.",
+                                state.IncidentId, probeConfiguration.Reason);
+                    }
                     lastIncident = state.IncidentId;
-                    var work = await outage.TryTakeWorkAsync(stoppingToken, allowNotifications: notificationsConfigured);
+                    var work = await outage.TryTakeWorkAsync(stoppingToken, allowNotifications: notificationsConfigured,
+                        allowDocmpProbe: probeConfiguration.Ready, allowGatewayProbe: probeConfiguration.Ready || gatewayOnlyFallback);
                     if (work is not null)
                     {
                         var success = false;
@@ -43,9 +59,15 @@ public sealed class IntegrationRecoveryWorker(
                             timeout.CancelAfter(TimeSpan.FromSeconds(75));
                             if (work.IsProbe)
                             {
+                                logger.LogInformation("Integration recovery probe reserved. Incident={IncidentId} DOCMPProbeRequired={RequiresProbe}",
+                                    work.Incident.IncidentId, work.Incident.RequiresDocmpProbe);
                                 var gateway = await healthGate.CheckApimAsync(timeout.Token);
-                                success = gateway.IsHealthy && (!work.Incident.RequiresDocmpProbe && !DocmpRecoveryProbe.Configured ||
-                                    await probe.CheckAsync(timeout.Token));
+                                if (!gateway.IsHealthy)
+                                    logger.LogWarning("Integration recovery probe deferred: APIM gateway health is unhealthy. Incident={IncidentId} HttpStatus={StatusCode}",
+                                        work.Incident.IncidentId, gateway.StatusCode);
+                                else
+                                    success = (!work.Incident.RequiresDocmpProbe && gatewayOnlyFallback) ||
+                                        await probe.CheckAsync(timeout.Token);
                             }
                             else
                             {
@@ -67,7 +89,11 @@ public sealed class IntegrationRecoveryWorker(
                         }
                         if (!work.IsProbe && !success)
                             logger.LogWarning("RTA admin notification not accepted. Incident={IncidentId}. Delivery will retry while the incident remains active.", work.Incident.IncidentId);
-                        await outage.CompleteWorkAsync(work, success, stoppingToken);
+                        var applied = await outage.CompleteWorkAsync(work, success, stoppingToken);
+                        if (work.IsProbe)
+                            logger.Log(success && applied ? LogLevel.Information : LogLevel.Warning,
+                                "Integration recovery probe finished. Incident={IncidentId} Healthy={Healthy} SharedStateUpdated={StateUpdated}",
+                                work.Incident.IncidentId, success, applied);
                     }
                 }
                 await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
@@ -81,4 +107,5 @@ public sealed class IntegrationRecoveryWorker(
         }
     }
 }
+
 
