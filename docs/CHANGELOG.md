@@ -6,7 +6,7 @@
 - Report safe validation-field names on rejected responses. Preserve notification JSON schema, subject, bearer scope and consolidated incident behavior.
 - Ensure actual APIM gateway 502/503/504 triggers an incident even with a JSON errorCode; log untrusted outage markers and treat them as generic integration failures, not confirmed DOCMP outages. Prevent notification-unconfigured replicas from taking alert leases and prioritize initial alerts over overdue probes.
 - Address reported persistent recovery latch: show probe readiness in checklist, log exact safe response mismatch and reservation/commit outcome, prevent unconfigured replicas from reserving confirmed DOCMP recovery probes. Add full worker-to-probe-to-shared-storage integration regression test. Recovery remains authenticated and JSON-based.
-- Add fake-HTTP transport notification regression checks. PR #82: GitHub Actions run 52578917755 passed the .NET Release build and all 95 checks. Customer root cause not yet confirmed; live logs and deployment verification pending.
+- Add fake-HTTP transport notification regression checks. PR #82: GitHub Actions run 52600577348 passed the .NET Release build and all 112 checks, including the complete recovery worker test. Customer root cause not yet confirmed; live logs and deployment verification pending.
 
 
 ## 2026-12-28 - Build 0.0.121
