@@ -53,7 +53,9 @@ builder.Services.AddHttpClient("Apim", (sp, client) =>
 builder.Services.AddHttpClient("RtaNotifications", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
-});
+})
+// Never forward the configured notification API key to a redirect destination.
+.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 builder.Services.AddHttpClient("HealthCheck", client =>
 {
@@ -89,6 +91,7 @@ builder.Services.AddSingleton<OutboundCircuitBreaker>();
 builder.Services.AddSingleton<ApimOutageTracker>();
 builder.Services.AddSingleton<IntegrationOutageState>();
 builder.Services.AddSingleton<DocmpRecoveryProbe>();
+builder.Services.AddSingleton<DocmpProbeHistoryStore>();
 builder.Services.AddSingleton<IntegrationRecoveryWorker>();
 builder.Services.AddSingleton<IClaimPollingTrigger, ClaimPollingTrigger>();
 
@@ -781,6 +784,39 @@ app.MapPost("/requests/servicebus-test", async (
     }
 });
 
+// Synthetic probe diagnostics are admin-only and are never treated as claim history.
+app.MapGet("/requests/docmp-probes", async (HttpContext context, DocmpProbeHistoryStore history, CancellationToken cancellationToken) =>
+{
+    var authorization = RequireProjectPulseAdmin(context, redirectToLogin: false);
+    if (authorization is not null) return authorization;
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Json(await history.ListAsync(cancellationToken), historyJsonOptions);
+    }
+    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
+app.MapGet("/requests/docmp-probes/{id}", async (HttpContext context, string id, DocmpProbeHistoryStore history, CancellationToken cancellationToken) =>
+{
+    var authorization = RequireProjectPulseAdmin(context, redirectToLogin: false);
+    if (authorization is not null) return authorization;
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        var item = await history.GetAsync(id, cancellationToken);
+        LogAdminAudit(adminAuditLogger, context, "ReadDocmpSyntheticProbe", item is null ? "NotFound" : "Found");
+        return item is null ? Results.NotFound() : Results.Json(item, historyJsonOptions);
+    }
+    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
 app.MapGet("/requests/{id}", async (HttpContext context, string id, IRequestHistoryStore store, CancellationToken cancellationToken) =>
 {
     var authorization = RequireProjectPulseAdmin(context, redirectToLogin: false);
@@ -982,4 +1018,5 @@ static IResult? RequireProjectPulseAdmin(HttpContext context, bool redirectToLog
         return Results.Unauthorized();
     }
 }
+
 

@@ -387,13 +387,17 @@ public sealed class ClaimProcessor(
             var outageMarker = DocmpRecoveryProbe.HasUnavailableMarker(response) ||
                 (hasApimError && string.Equals(apimError.Code, "DOCMP_UNAVAILABLE", StringComparison.OrdinalIgnoreCase));
             var backendUnavailable = outageMarker && ValidateApimResponseToken(response, batchId);
-            if (backendUnavailable)
-                await integrationOutage.ObserveFailureAsync(true, cancellationToken);
-
-            var isDocmpErrorEnvelope = !outageMarker && hasApimError && apimError.IsDocmpErrorEnvelope;
-
-            if (!backendUnavailable && statusCode is (502 or 503 or 504) && !isDocmpErrorEnvelope)
-                await integrationOutage.ObserveFailureAsync(false, cancellationToken);
+            var gatewayUnavailable = statusCode is 502 or 503 or 504;
+            // A gateway 5xx is an infrastructure failure even if APIM supplies an errorCode.
+            // An untrusted explicit outage marker cannot establish a confirmed DOCMP outage,
+            // but the unusable response still warrants a generic integration incident.
+            var isDocmpErrorEnvelope = !outageMarker && !gatewayUnavailable && hasApimError && apimError.IsDocmpErrorEnvelope;
+            if (outageMarker || gatewayUnavailable)
+            {
+                logger.LogWarning("APIM outage signal received. HttpStatus={StatusCode} Marker={Marker} ValidatedDocmpMarker={ValidatedMarker}",
+                    statusCode, outageMarker, backendUnavailable);
+                await integrationOutage.ObserveFailureAsync(backendUnavailable, cancellationToken);
+            }
             apimRequestGate.Release();
             apimRequestGateHeld = false;
             var apimResponseReceivedAtUtc = DateTimeOffset.UtcNow;
@@ -2267,5 +2271,6 @@ public sealed class ClaimProcessor(
         request.Duration = TimeSpan.FromMilliseconds(elapsedMilliseconds);
     }
 }
+
 
 

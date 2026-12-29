@@ -144,9 +144,9 @@ public sealed class ClaimPollingWorker(
             });
 
             logger.LogWarning(
-                "RTA polling suspended. APIM outage duration={OutageSeconds:F0}s Reason={Reason}",
-                outageDecision.OutageSeconds,
-                outageDecision.Reason);
+                "RTA polling suspended. APIM outage duration={OutageSeconds:F0}s Reason={Reason} Incident={IncidentId} APIMGatewayHealthy={GatewayHealthy} DOCMPProbeRequired={ProbeRequired}",
+                outageDecision.OutageSeconds, outageDecision.Reason, integrationState.IncidentId,
+                apimHealth.IsHealthy, integrationState.RequiresDocmpProbe);
 
             return;
         }
@@ -410,4 +410,5 @@ public sealed class ClaimPollingWorker(
 
     private sealed record DuplicateObservation(DateTimeOffset LastSeenUtc, string PollRunId);
 }
+
 

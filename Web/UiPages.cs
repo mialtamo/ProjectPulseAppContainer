@@ -391,6 +391,17 @@ input,select,button{background:#0b1520;border:1px solid #24405a;color:var(--text
 .load-more-wrap button[hidden]{display:none}
 button{cursor:pointer}.muted{color:var(--muted)}
 .summary{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px}
+.docmp-probes{margin:0 0 16px;padding:14px;border:1px solid #875126;border-radius:10px;background:#17110c;color:#ffad66}
+.docmp-probes h2{margin:0 0 6px;font-size:14px;color:#ffad66}
+.docmp-probes p{margin:5px 0;font-size:12px;line-height:1.5;color:inherit}
+.docmp-probes-list{max-height:580px;overflow:auto;margin-top:8px}
+.docmp-probe{border-top:1px solid #56391f;padding:9px 3px}
+.docmp-probe summary{cursor:pointer;font-weight:600;font-size:12px;line-height:1.6;color:#ffad66}
+.docmp-probe-meta{font-size:12px;line-height:1.6;overflow-wrap:anywhere;margin:8px 0}
+.docmp-probe-bodies{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:8px 0}
+.docmp-probe-bodies h3{font-size:12px;margin:0 0 6px;color:inherit}
+.docmp-probe-bodies pre{margin:0;padding:10px;border:1px solid #56391f;border-radius:6px;background:#0e0c0a;color:#ffad66;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font-size:12px}
+@media(max-width:800px){.docmp-probe-bodies{grid-template-columns:1fr}}
 .servicebus-health{margin:0 0 16px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--panel)}
 .servicebus-health-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px}
 .servicebus-health-heading h2{font-size:14px;margin:0;color:#c7d9f2}
@@ -587,6 +598,12 @@ pre::-webkit-scrollbar-corner{background:#0b111a}
     <div class="history-auto-cleanup-note">When enabled, Project Pulse permanently deletes request history and matching poll details after they pass the retention age. Unreferenced payload files are deleted too. Settings apply across both app roles; automatic cleanup runs from the RTA role.</div>
   </section>
   <div id="summary" class="summary"></div>
+  <section class="docmp-probes" aria-labelledby="docmpProbesTitle">
+    <h2 id="docmpProbesTitle">DOCMP health probes | Synthetic recovery validation</h2>
+    <p>Isolated connectivity checks only. Not real RTA requests; never written back to RTA or included in claim totals. Select a probe to inspect its sent and returned bodies.</p>
+    <p id="docmpProbeStatus" role="status" aria-live="polite">Loading recent DOCMP health probes...</p>
+    <div id="docmpProbeList" class="docmp-probes-list"></div>
+  </section>
   <section class="servicebus-health" aria-labelledby="serviceBusHealthTitle">
     <div class="servicebus-health-heading">
       <h2 id="serviceBusHealthTitle">Service Bus queue health</h2>
@@ -1258,6 +1275,80 @@ function formatQueueAge(seconds){
   if(value<86400)return (value/3600).toFixed(1)+' hr';
   return (value/86400).toFixed(1)+' days';
 }
+// Keep synthetic checks out of the claim history arrays and counters.
+let docmpProbeLoading=false;
+const docmpProbeNodes=new Map();
+function probeText(parent,tag,text,css){
+  const node=document.createElement(tag);
+  if(css)node.className=css;
+  node.textContent=text;
+  parent.appendChild(node);
+  return node;
+}
+function probeValue(value){return value===null||value===undefined?'Not available':String(value)}
+function probeYesNo(value){return value===null||value===undefined?'Not evaluated':value?'Yes':'No'}
+function newDocmpProbe(item){
+  const a=item.Attempt, result=a.Result;
+  const node=document.createElement('details');node.className='docmp-probe';
+  const outcome=a.Healthy?'PASSED':a.PostAttempted?'FAILED':'NOT SENT';
+  probeText(node,'summary',new Date(a.CompletedUtc).toLocaleString()+' | '+outcome+' | '+item.Role+
+    ' | HTTP '+probeValue(a.TransportStatus)+' | JSON status '+probeValue(result?.JsonStatus)+' | '+a.Reason);
+  const meta=probeText(node,'div','', 'docmp-probe-meta');
+  probeText(meta,'div','Expected: errorCode='+a.ExpectedErrorCode+'; JSON status='+a.ExpectedStatus);
+  probeText(meta,'div','Returned: errorCode='+probeValue(result?.ErrorCode)+'; JSON status='+probeValue(result?.JsonStatus));
+  probeText(meta,'div','Response token present: '+probeYesNo(result?.ResponseTokenPresent)+' | Valid: '+probeYesNo(result?.ResponseTokenValid)+
+    ' | Backend unavailable marker: '+probeYesNo(result?.UnavailableMarker));
+  probeText(meta,'div','POST attempted: '+probeYesNo(a.PostAttempted)+' | Shared state updated: '+probeYesNo(item.SharedStateUpdated)+
+    ' | '+durationLabel(Date.parse(a.CompletedUtc)-Date.parse(a.StartedUtc)));
+  if(a.GatewayStatus!==null&&a.GatewayStatus!==undefined)probeText(meta,'div','APIM gateway health HTTP: '+a.GatewayStatus+' (DOCMP POST not sent)');
+  if(a.Endpoint)probeText(meta,'div','Endpoint: '+a.Endpoint);
+  probeText(meta,'div','Incident: '+item.IncidentId+' | Correlation: '+a.CorrelationId);
+  if(a.ErrorType)probeText(meta,'div','Transport error: '+a.ErrorType);
+  const bodies=probeText(node,'div','Open to load request/response bodies.', 'docmp-probe-bodies');
+  let loaded=false, busy=false;
+  node.addEventListener('toggle',async()=>{
+    if(!node.open||loaded||busy)return;busy=true;
+    bodies.textContent='Loading probe bodies...';
+    try{
+      const response=await fetch('/requests/docmp-probes/'+encodeURIComponent(item.Id),{cache:'no-store'});
+      if(!response.ok)throw new Error('HTTP '+response.status);
+      const detail=await response.json(), d=detail.Item.Attempt;
+      bodies.textContent='';
+      const body=(label,value,truncated,redacted,missing)=>{
+        const panel=probeText(bodies,'div','');
+        probeText(panel,'h3',label+(truncated?' (truncated at 16,000 characters)':'')+(redacted?' (credentials redacted)':''));
+        probeText(panel,'pre',value===null||value===undefined?missing:value===''?'(Empty body)':value);
+      };
+      // Render as literal text even if the upstream returns HTML or malicious markup.
+      body('Sent synthetic request (POST attempted)',detail.RequestBody,d.RequestTruncated,d.RequestRedacted,'No request body was sent.');
+      body('Received response',detail.ResponseBody,d.ResponseTruncated,d.ResponseRedacted,'No response body was received.');
+      loaded=true;
+    }catch(error){bodies.textContent='Could not load probe bodies: '+error.message+'. Reopen to retry.'}
+    finally{busy=false}
+  });
+  return node;
+}
+async function loadDocmpProbeHistory(){
+  if(docmpProbeLoading)return;docmpProbeLoading=true;
+  const status=document.getElementById('docmpProbeStatus'), list=document.getElementById('docmpProbeList');
+  try{
+    const response=await fetch('/requests/docmp-probes',{cache:'no-store'});
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const probes=await response.json();
+    const ids=new Set(probes.map(item=>item.Id));
+    for(const [id,node] of docmpProbeNodes)if(!ids.has(id)){node.remove();docmpProbeNodes.delete(id)}
+    // Preserve expanded bodies across refreshes; add only newly completed probes.
+    for(let i=0;i<probes.length;i++){
+      const item=probes[i];
+      if(!docmpProbeNodes.has(item.Id))docmpProbeNodes.set(item.Id,newDocmpProbe(item));
+      const node=docmpProbeNodes.get(item.Id);
+      if(list.children[i]!==node)list.insertBefore(node,list.children[i]||null);
+    }
+    status.textContent=probes.length?probes.length+' most recent probe(s), newest first. Up to 50 retained.':
+      'No DOCMP health probes recorded yet. Probes run during an integration outage.';
+  }catch(error){status.textContent='Could not load DOCMP health probes: '+error.message+'. Displayed results may be stale.'}
+  finally{docmpProbeLoading=false}
+}
 async function loadServiceBusHealth(){
   const requestedAt=Date.now();
   if(serviceBusHealthLoading||requestedAt-serviceBusHealthLastFetch<15000)return;
@@ -1500,6 +1591,7 @@ async function saveAutoCleanupSettings(){
 async function load(){
   if(loading)return; loading=true;
   void loadServiceBusHealth();
+  void loadDocmpProbeHistory();
   void loadAverages();
   const status=document.getElementById('status');
   activeSearch=document.getElementById('search').value.trim().slice(0,200);

@@ -37,6 +37,8 @@ public sealed class ClaimProcessorOptions
     public string RtaStatusPathTemplate { get; init; } = "/requests/{correlationId}/status";
     public string RTANotificationsBaseURL { get; init; } = string.Empty;
     public string RTANotificationsPath { get; init; } = "/admin/notifications";
+    public string RTANotificationsApiKey { get; init; } = string.Empty;
+    public string RTANotificationsUseRtaApiKey { get; init; } = string.Empty;
     public int RtaPageSize { get; init; } = 100;
     public int RtaMaxPageSize { get; init; } = 5000;
     public int RtaPagesPerPoll { get; init; } = 1;
@@ -376,3 +378,4 @@ public sealed class ClaimProcessorOptions
         value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 }
+
