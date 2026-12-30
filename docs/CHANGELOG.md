@@ -1,5 +1,11 @@
 # Change log
 
+## 2026-12-30 - Build 0.0.123
+
+- Customer confirmed the RTA admin notification endpoint requires x-api-key. Require a configured key before reserving or sending notifications, automatically reuse the ordinary RTA key on the same origin, and keep the explicit opt-in/dedicated-key protection for separate origins. Expose actual readiness in the configuration checklist without logging secrets. No changes to the notification JSON or bearer authentication.
+- Add a persistent browser-local Hide/Show DOCMP probes control on requests.html. Hiding pauses the section refresh but does not disable actual recovery probes, storage, or notifications.
+- Add regression checks for missing/unauthorized API keys, bound configuration fallback, HTTP 500, checklist readiness and the new probe control. CI and customer deployment validation pending.
+
 ## 2026-12-29 - Build 0.0.122
 
 - Add the orange, admin-only DOCMP synthetic probe history on requests.html, shared across both roles and excluded from claim metrics and writebacks. Expand each probe to inspect the attempted request and received response, including no response, metadata and shared-state outcome. Bound retention to the most recent 50 probes and body capture to 16,000 characters; redact known echoed credentials. Console and Application Insights receive diagnostic metadata only.

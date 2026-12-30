@@ -4,7 +4,7 @@ namespace ProjectPulse.Processor.Services;
 
 internal static class RtaApiKeyHeader
 {
-    public static void Apply(HttpRequestMessage request, ClaimProcessorOptions options)
+    public static string? GetConfiguredKey(ClaimProcessorOptions options)
     {
         // Read the exact lowercase environment variable directly as well as through configuration binding.
         var apiKey = Environment.GetEnvironmentVariable("x-api-key");
@@ -13,9 +13,13 @@ internal static class RtaApiKeyHeader
             apiKey = options.XApiKey;
         }
 
-        if (!string.IsNullOrWhiteSpace(apiKey))
-        {
+        return string.IsNullOrWhiteSpace(apiKey) ? null : apiKey;
+    }
+
+    public static void Apply(HttpRequestMessage request, ClaimProcessorOptions options)
+    {
+        var apiKey = GetConfiguredKey(options);
+        if (apiKey is not null)
             request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
-        }
     }
 }

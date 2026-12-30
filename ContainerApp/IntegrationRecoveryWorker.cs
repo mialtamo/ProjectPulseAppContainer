@@ -23,10 +23,10 @@ public sealed class IntegrationRecoveryWorker(
         logger.LogInformation("DOCMP recovery configuration. Enabled={Enabled} PayloadPresent={PayloadPresent} Ready={Ready} Reason={Reason} IntervalSeconds={IntervalSeconds} ExpectedErrorCode={ExpectedErrorCode} ExpectedJsonStatus={ExpectedJsonStatus}",
             probeConfiguration.Enabled, probeConfiguration.PayloadPresent, probeConfiguration.Ready, probeConfiguration.Reason,
             IntegrationOutageState.ProbeSeconds, probeConfiguration.ExpectedErrorCode, probeConfiguration.ExpectedStatus);
-        logger.LogInformation("Integration recovery worker started. Role={Role} NotificationEndpointConfigured={Configured}",
+        logger.LogInformation("Integration recovery worker started. Role={Role} NotificationEndpointConfigured={Configured} (including required API key)",
             Environment.GetEnvironmentVariable("PROJECT_PULSE_ROLE") ?? "UNKNOWN", notificationsConfigured);
         if (!notificationsConfigured)
-            logger.LogError("This replica cannot send admin notifications: configure RTANotificationsBaseURL and RTANotificationsPath. It will not reserve notification delivery work.");
+            logger.LogError("This replica cannot send admin notifications: configure RTANotificationsBaseURL, RTANotificationsPath and the required x-api-key or RTANotificationsApiKey. See configuration checklist for key reuse policy. It will not reserve notification delivery work.");
         string? lastIncident = null;
         while (!stoppingToken.IsCancellationRequested)
         {
