@@ -392,7 +392,11 @@ input,select,button{background:#0b1520;border:1px solid #24405a;color:var(--text
 button{cursor:pointer}.muted{color:var(--muted)}
 .summary{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px}
 .docmp-probes{margin:0 0 16px;padding:14px;border:1px solid #875126;border-radius:10px;background:#17110c;color:#ffad66}
-.docmp-probes h2{margin:0 0 6px;font-size:14px;color:#ffad66}
+.docmp-probes h2{margin:0;font-size:14px;color:#ffad66}
+.docmp-probes-header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.docmp-probes-toggle{font-size:12px;font-weight:600;padding:6px 10px;background:#21160d;color:#ffad66;border-color:#875126}
+.docmp-probes-toggle:hover,.docmp-probes-toggle:focus-visible{border-color:#ffad66;outline-offset:2px}
+.docmp-probes-content[hidden]{display:none}
 .docmp-probes p{margin:5px 0;font-size:12px;line-height:1.5;color:inherit}
 .docmp-probes-list{max-height:580px;overflow:auto;margin-top:8px}
 .docmp-probe{border-top:1px solid #56391f;padding:9px 3px}
@@ -599,10 +603,15 @@ pre::-webkit-scrollbar-corner{background:#0b111a}
   </section>
   <div id="summary" class="summary"></div>
   <section class="docmp-probes" aria-labelledby="docmpProbesTitle">
-    <h2 id="docmpProbesTitle">DOCMP health probes | Synthetic recovery validation</h2>
-    <p>Isolated connectivity checks only. Not real RTA requests; never written back to RTA or included in claim totals. Select a probe to inspect its sent and returned bodies.</p>
-    <p id="docmpProbeStatus" role="status" aria-live="polite">Loading recent DOCMP health probes...</p>
-    <div id="docmpProbeList" class="docmp-probes-list"></div>
+    <div class="docmp-probes-header">
+      <h2 id="docmpProbesTitle">DOCMP health probes | Synthetic recovery validation</h2>
+      <button id="docmpProbeToggle" class="docmp-probes-toggle" type="button" aria-controls="docmpProbeContent" aria-expanded="true" onclick="toggleDocmpProbeHistory()">Hide DOCMP probes</button>
+    </div>
+    <div id="docmpProbeContent" class="docmp-probes-content">
+      <p>Isolated connectivity checks only. Not real RTA requests; never written back to RTA or included in claim totals. Select a probe to inspect its sent and returned bodies.</p>
+      <p id="docmpProbeStatus" role="status" aria-live="polite">Loading recent DOCMP health probes...</p>
+      <div id="docmpProbeList" class="docmp-probes-list"></div>
+    </div>
   </section>
   <section class="servicebus-health" aria-labelledby="serviceBusHealthTitle">
     <div class="servicebus-health-heading">
@@ -1328,13 +1337,27 @@ function newDocmpProbe(item){
   });
   return node;
 }
+function setDocmpProbeVisibility(hidden){
+  const content=document.getElementById('docmpProbeContent');
+  const button=document.getElementById('docmpProbeToggle');
+  content.hidden=hidden;
+  button.textContent=hidden?'Show DOCMP probes':'Hide DOCMP probes';
+  button.setAttribute('aria-expanded',String(!hidden));
+}
+function toggleDocmpProbeHistory(){
+  const hidden=!document.getElementById('docmpProbeContent').hidden;
+  setDocmpProbeVisibility(hidden);
+  try{localStorage.setItem('projectPulse.requests.docmpProbesHidden',String(hidden))}catch{}
+  if(!hidden)void loadDocmpProbeHistory();
+}
 async function loadDocmpProbeHistory(){
-  if(docmpProbeLoading)return;docmpProbeLoading=true;
+  if(docmpProbeLoading||document.getElementById('docmpProbeContent').hidden)return;docmpProbeLoading=true;
   const status=document.getElementById('docmpProbeStatus'), list=document.getElementById('docmpProbeList');
   try{
     const response=await fetch('/requests/docmp-probes',{cache:'no-store'});
     if(!response.ok)throw new Error('HTTP '+response.status);
     const probes=await response.json();
+    if(document.getElementById('docmpProbeContent').hidden)return;
     const ids=new Set(probes.map(item=>item.Id));
     for(const [id,node] of docmpProbeNodes)if(!ids.has(id)){node.remove();docmpProbeNodes.delete(id)}
     // Preserve expanded bodies across refreshes; add only newly completed probes.
@@ -1644,6 +1667,7 @@ function changeRunOrder(){
 }
 function restoreRequestPreferences(){
   try{
+    setDocmpProbeVisibility(localStorage.getItem('projectPulse.requests.docmpProbesHidden')==='true');
     const pageSize=localStorage.getItem('projectPulse.requests.pageSize');
     if(['100','200','300'].includes(pageSize))document.getElementById('historyPageSize').value=pageSize;
     const runOrder=localStorage.getItem('projectPulse.requests.runOrder');

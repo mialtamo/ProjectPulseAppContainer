@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
 using System.Net;
 using Microsoft.Extensions.Options;
 using ProjectPulse.Processor.Options;
@@ -85,6 +86,9 @@ var probePage = ProjectPulse.Processor.Web.UiPages.RequestHistoryPageFor("admin"
 Check(probePage.Contains("DOCMP health probes | Synthetic recovery validation") && probePage.Contains("#ffad66") &&
     probePage.Contains("/requests/docmp-probes/") && probePage.Contains("Sent synthetic request") &&
     probePage.Contains("Received response"), "requests page provides isolated orange DOCMP history and expandable sent/received bodies");
+Check(probePage.Contains("Hide DOCMP probes") && probePage.Contains("Show DOCMP probes") &&
+    probePage.Contains("aria-controls=\"docmpProbeContent\"") && probePage.Contains("projectPulse.requests.docmpProbesHidden") &&
+    probePage.Contains("docmpProbeContent').hidden)return"), "requests page has persistent hide/show and pauses hidden probe refresh");
 
 // Optional integration check against a local Azurite table endpoint. Two independent
 // coordinators represent Pulse and Pulse-SB, sharing the same storage and queue.
@@ -247,7 +251,7 @@ Environment.SetEnvironmentVariable("x-api-key", "test-rta-key");
 try
 {
     async Task TestNotificationAsync(string adminBase, HttpStatusCode responseStatus, string expectedKey,
-        string description, string reuse = "", string distinctKey = "", string? responseBody = null)
+        string description, string reuse = "", string distinctKey = "", string? responseBody = null, string configuredKey = "")
     {
         var notificationOptions = Options.Create(new ClaimProcessorOptions
         {
@@ -256,7 +260,8 @@ try
             RTANotificationsBaseURL = adminBase,
             RTANotificationsPath = "/admin/notifications",
             RTANotificationsUseRtaApiKey = reuse,
-            RTANotificationsApiKey = distinctKey
+            RTANotificationsApiKey = distinctKey,
+            XApiKey = configuredKey
         });
         using var handler = new NotificationTestHandler(responseStatus, responseBody);
         using var http = new HttpClient(handler);
@@ -265,10 +270,32 @@ try
             new NotificationTestAuth(), notificationOptions,
             new IntegrationOutageState(notificationOptions, Microsoft.Extensions.Logging.Abstractions.NullLogger<IntegrationOutageState>.Instance),
             logger);
-        Check(notificationClient.IsConfigured, description + " endpoint is configured");
+        var keyExpected = !string.IsNullOrEmpty(expectedKey);
+        Check(notificationClient.IsConfigured == keyExpected, description + " endpoint and required key readiness");
+        var checklistConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AppApiBaseUrl"] = "https://rta.example.invalid/api",
+            ["RTANotificationsBaseURL"] = adminBase,
+            ["RTANotificationsPath"] = "/admin/notifications",
+            ["RTANotificationsUseRtaApiKey"] = reuse,
+            ["RTANotificationsApiKey"] = distinctKey,
+            ["x-api-key"] = configuredKey
+        }).Build();
+        var keyCheck = new ConfigurationChecklist(checklistConfig, "RTA", true).Evaluate().Checks
+            .Single(c => c.Name == "RTA notification API key (required)");
+        Check(keyCheck.Status == (keyExpected ? "Ready" : "Warning"), description + " checklist matches actual API key readiness");
+        Check(!keyCheck.Details.Contains("test-rta-key") && !keyCheck.Details.Contains("admin-key") &&
+            !keyCheck.Details.Contains("bound-key"), description + " checklist does not expose API keys");
         var accepted = await notificationClient.SendIncidentAsync("DOCMP", "DOCMP_UNAVAILABLE",
             "IntegrationRecoveryWorker.ExecuteAsync", "Generic problem",
             new Dictionary<string, string> { ["INCIDENT_ID"] = "sample-incident" }, CancellationToken.None);
+        if (!keyExpected)
+        {
+            Check(!accepted && handler.Method is null && handler.Body is null && handler.Bearer is null,
+                description + " no HTTP request when required API key is unavailable or unauthorized");
+            Check(logger.Messages.Any(l => l.Contains("required x-api-key unavailable")), description + " safe missing-key diagnostic");
+            return;
+        }
         Check(accepted == ((int)responseStatus >= 200 && (int)responseStatus < 300), description + " HTTP acceptance matches status");
         Check(handler.ApiKey == expectedKey, description + " expected API key policy");
         Check(handler.Bearer == "fake-token", description + " existing bearer attached");
@@ -293,13 +320,19 @@ try
     }
     await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.Created, "test-rta-key", "same-origin 201");
     await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.NoContent, "test-rta-key", "same-origin 204");
-    await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.Accepted, "", "separate origin defaults to no shared key");
+    await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.Accepted, "", "separate origin refuses unapproved shared key");
     await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.OK, "test-rta-key", "separate origin explicit shared key", reuse: "true");
-    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "", "bearer-only opt-out", reuse: "false");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "", "disabled reuse without dedicated key is rejected", reuse: "false");
     await TestNotificationAsync("https://rta-admin.example.invalid", HttpStatusCode.OK, "admin-key", "dedicated notification key", distinctKey: "admin-key");
     await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.BadRequest, "test-rta-key", "HTTP 400 rejection",
         responseBody: """{"errors":{"LOCATION_IDENTIFIER":["sensitive-validation-value"]}}""");
     await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.Unauthorized, "test-rta-key", "HTTP 401 rejection");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.InternalServerError, "test-rta-key", "HTTP 500 rejection");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "", "invalid reuse setting", reuse: "invalid");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "admin-key", "dedicated key overrides disabled reuse", reuse: "false", distinctKey: "admin-key");
+    Environment.SetEnvironmentVariable("x-api-key", null);
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "", "same-origin missing key");
+    await TestNotificationAsync("https://rta.example.invalid/api", HttpStatusCode.OK, "bound-key", "configuration-bound key fallback", configuredKey: "bound-key");
 }
 finally { Environment.SetEnvironmentVariable("x-api-key", originalApiKey); }
 

@@ -42,36 +42,76 @@ public sealed class RtaNotificationClient(
     };
     private readonly ClaimProcessorOptions _options = options.Value;
 
-    public bool IsConfigured => TryGetEndpoint(out _);
+    // Only replicas able to send authenticated notifications may take the shared alert lease.
+    public bool IsConfigured => TryGetEndpoint(_options, out var endpoint) && endpoint is not null &&
+        TryResolveNotificationApiKey(_options, endpoint, out _, out _);
 
-    private bool TryGetEndpoint(out Uri? endpoint)
+    internal static bool TryGetEndpoint(ClaimProcessorOptions settings, out Uri? endpoint)
     {
         endpoint = null;
-        if (string.IsNullOrWhiteSpace(_options.RTANotificationsBaseURL)) return false;
+        if (string.IsNullOrWhiteSpace(settings.RTANotificationsBaseURL)) return false;
         try
         {
-            var baseAddress = EndpointUri.NormalizeBaseAddress(_options.RTANotificationsBaseURL, nameof(_options.RTANotificationsBaseURL));
-            var path = string.IsNullOrWhiteSpace(_options.RTANotificationsPath) ? "/admin/notifications" : _options.RTANotificationsPath;
+            var baseAddress = EndpointUri.NormalizeBaseAddress(settings.RTANotificationsBaseURL, nameof(settings.RTANotificationsBaseURL));
+            var path = string.IsNullOrWhiteSpace(settings.RTANotificationsPath) ? "/admin/notifications" : settings.RTANotificationsPath;
             endpoint = EndpointUri.Combine(baseAddress, path);
             return true;
         }
         catch (UriFormatException) { return false; }
     }
 
-    private void ApplyNotificationApiKey(HttpRequestMessage request, Uri endpoint)
+    // Notification POSTs require an API key. Never silently fall back to bearer-only
+    // authentication, and never forward the ordinary RTA key to an unapproved origin.
+    // The reason values are safe to use in logs and in the configuration checklist.
+    internal static bool TryResolveNotificationApiKey(ClaimProcessorOptions settings, Uri endpoint,
+        out string? key, out string reason)
     {
-        if (!string.IsNullOrWhiteSpace(_options.RTANotificationsApiKey))
+        key = null;
+        if (!string.IsNullOrWhiteSpace(settings.RTANotificationsApiKey))
         {
-            request.Headers.TryAddWithoutValidation("x-api-key", _options.RTANotificationsApiKey);
-            return;
+            key = settings.RTANotificationsApiKey;
+            reason = "Dedicated notification API key is configured.";
+        }
+        else
+        {
+            var sameOrigin = Uri.TryCreate(settings.AppApiBaseUrl, UriKind.Absolute, out var appUri)
+                && string.Equals(appUri.GetLeftPart(UriPartial.Authority), endpoint.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+            var reuseSetting = settings.RTANotificationsUseRtaApiKey;
+            if (!string.IsNullOrWhiteSpace(reuseSetting))
+            {
+                if (!bool.TryParse(reuseSetting, out var reuse))
+                {
+                    reason = "RTANotificationsUseRtaApiKey must be true, false or unset.";
+                    return false;
+                }
+                if (!reuse)
+                {
+                    reason = "Shared key reuse is disabled. Configure RTANotificationsApiKey; bearer-only notifications are not allowed.";
+                    return false;
+                }
+            }
+            else if (!sameOrigin)
+            {
+                reason = "Separate notification origin requires RTANotificationsApiKey or explicit RTANotificationsUseRtaApiKey=true.";
+                return false;
+            }
+
+            key = RtaApiKeyHeader.GetConfiguredKey(settings);
+            reason = "Existing RTA API key is configured for notifications.";
         }
 
-        // Reuse the ordinary RTA key automatically only for the same origin. An administrator
-        // must explicitly opt in to sending that credential to a separate notification origin.
-        var sameOrigin = Uri.TryCreate(_options.AppApiBaseUrl, UriKind.Absolute, out var appUri)
-            && string.Equals(appUri.GetLeftPart(UriPartial.Authority), endpoint.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
-        if (bool.TryParse(_options.RTANotificationsUseRtaApiKey, out var reuse) ? reuse : sameOrigin)
-            RtaApiKeyHeader.Apply(request, _options);
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            reason = "Required API key is missing. Configure x-api-key or RTANotificationsApiKey.";
+            return false;
+        }
+        if (key.Any(char.IsControl))
+        {
+            reason = "Configured API key contains invalid control characters.";
+            key = null;
+            return false;
+        }
+        return true;
     }
 
     private static async Task<string> GetValidationFieldsAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -116,6 +156,12 @@ public sealed class RtaNotificationClient(
         IReadOnlyDictionary<string, string> attributes,
         CancellationToken cancellationToken)
     {
+        if (!IsConfigured)
+        {
+            logger.LogWarning("RTA notification not sent: notification endpoint or required API key is not configured. See configuration checklist.");
+            return false;
+        }
+
         // An active incident has its own notification reservation shared across both roles.
         // Keep record-specific failures in history and RTA writeback; do not send duplicate incident emails.
         var incident = await outage.GetAsync(cancellationToken);
@@ -206,7 +252,7 @@ public sealed class RtaNotificationClient(
         string locationIdentifier, string emailBody,
         IReadOnlyDictionary<string, string> attributes, CancellationToken cancellationToken)
     {
-        if (!TryGetEndpoint(out var endpoint) || endpoint is null)
+        if (!TryGetEndpoint(_options, out var endpoint) || endpoint is null)
         {
             logger.LogError(
                 "RTA notification was not sent: RTANotificationsBaseURL or RTANotificationsPath is missing or invalid. Source={Source} Type={Type}",
@@ -214,6 +260,12 @@ public sealed class RtaNotificationClient(
             return false;
         }
         var endpointForLogs = endpoint.GetLeftPart(UriPartial.Path);
+        if (!TryResolveNotificationApiKey(_options, endpoint, out var apiKey, out var keyReason))
+        {
+            logger.LogError("RTA notification was not sent: required x-api-key unavailable. Reason={Reason} Source={Source} Type={Type}",
+                keyReason, failureSource, failureType);
+            return false;
+        }
 
         var notificationAttributes = new List<NotificationAttribute>
         {
@@ -249,7 +301,11 @@ public sealed class RtaNotificationClient(
 
         try
         {
-            ApplyNotificationApiKey(request, endpoint);
+            if (!request.Headers.TryAddWithoutValidation("x-api-key", apiKey))
+            {
+                logger.LogError("RTA notification was not sent: required x-api-key header could not be attached.");
+                return false;
+            }
             logger.LogInformation(
                 "RTA admin notification preparing POST. Endpoint={Endpoint} Source={Source} Type={Type} ApiKeyAttached={ApiKeyAttached} BearerScopeConfigured={BearerScopeConfigured}",
                 endpointForLogs, failureSource, failureType, request.Headers.Contains("x-api-key"),
